@@ -5,6 +5,9 @@ REM Run from the FD6\ directory after `pip install -r requirements.txt`.
 setlocal
 cd /d "%~dp0"
 
+python -m fd6.preflight --build
+if errorlevel 1 exit /b %errorlevel%
+
 python -m fd6.build_fastcore --release
 if errorlevel 1 exit /b %errorlevel%
 
