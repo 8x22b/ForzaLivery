@@ -1,0 +1,419 @@
+use rand::rngs::SmallRng;
+use rand::Rng;
+use rand_distr::{Distribution, StandardNormal};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Circle,
+    Ellipse,
+    RotatedEllipse,
+    Rectangle,
+    RotatedRectangle,
+    Triangle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    pub y: usize,
+    pub x1: usize,
+    pub x2: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bbox {
+    pub x0: usize,
+    pub y0: usize,
+    pub x1: usize,
+    pub y1: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum ShapeRecord {
+    Circle {
+        x: f64,
+        y: f64,
+        r: f64,
+    },
+    Ellipse {
+        x: f64,
+        y: f64,
+        rx: f64,
+        ry: f64,
+    },
+    RotatedEllipse {
+        x: f64,
+        y: f64,
+        rx: f64,
+        ry: f64,
+        angle: f64,
+    },
+    Rectangle {
+        x: f64,
+        y: f64,
+        hw: f64,
+        hh: f64,
+    },
+    RotatedRectangle {
+        x: f64,
+        y: f64,
+        hw: f64,
+        hh: f64,
+        angle: f64,
+    },
+    Triangle {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        x3: f64,
+        y3: f64,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct EvaluatedCandidate {
+    pub shape: ShapeRecord,
+    pub color: [u8; 4],
+    pub improvement: f64,
+    pub spans: Vec<Span>,
+    pub bbox: Bbox,
+    pub effective_pixels: usize,
+}
+
+impl ShapeKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "circle" => Some(Self::Circle),
+            "ellipse" => Some(Self::Ellipse),
+            "rotated_ellipse" => Some(Self::RotatedEllipse),
+            "rectangle" => Some(Self::Rectangle),
+            "rotated_rectangle" => Some(Self::RotatedRectangle),
+            "triangle" => Some(Self::Triangle),
+            _ => None,
+        }
+    }
+
+    pub fn as_name(&self) -> &'static str {
+        match self {
+            Self::Circle => "circle",
+            Self::Ellipse => "ellipse",
+            Self::RotatedEllipse => "rotated_ellipse",
+            Self::Rectangle => "rectangle",
+            Self::RotatedRectangle => "rotated_rectangle",
+            Self::Triangle => "triangle",
+        }
+    }
+}
+
+impl Bbox {
+    pub fn empty() -> Self {
+        Self {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+}
+
+impl ShapeRecord {
+    pub fn kind(&self) -> ShapeKind {
+        match self {
+            Self::Circle { .. } => ShapeKind::Circle,
+            Self::Ellipse { .. } => ShapeKind::Ellipse,
+            Self::RotatedEllipse { .. } => ShapeKind::RotatedEllipse,
+            Self::Rectangle { .. } => ShapeKind::Rectangle,
+            Self::RotatedRectangle { .. } => ShapeKind::RotatedRectangle,
+            Self::Triangle { .. } => ShapeKind::Triangle,
+        }
+    }
+
+    pub fn bbox(&self, width: usize, height: usize) -> Bbox {
+        match self {
+            Self::Circle { x, y, r } => {
+                clip_bbox(x - r, y - r, x + r + 1.0, y + r + 1.0, width, height)
+            }
+            Self::Ellipse { x, y, rx, ry } => {
+                clip_bbox(x - rx, y - ry, x + rx + 1.0, y + ry + 1.0, width, height)
+            }
+            Self::RotatedEllipse { x, y, rx, ry, .. } => {
+                let radius = rx.max(*ry);
+                clip_bbox(
+                    x - radius,
+                    y - radius,
+                    x + radius + 1.0,
+                    y + radius + 1.0,
+                    width,
+                    height,
+                )
+            }
+            Self::Rectangle { x, y, hw, hh } => {
+                clip_bbox(x - hw, y - hh, x + hw + 1.0, y + hh + 1.0, width, height)
+            }
+            Self::RotatedRectangle { x, y, hw, hh, .. } => {
+                let radius = (hw * hw + hh * hh).sqrt();
+                clip_bbox(
+                    x - radius,
+                    y - radius,
+                    x + radius + 1.0,
+                    y + radius + 1.0,
+                    width,
+                    height,
+                )
+            }
+            Self::Triangle {
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+            } => clip_bbox(
+                x1.min(*x2).min(*x3),
+                y1.min(*y2).min(*y3),
+                x1.max(*x2).max(*x3) + 1.0,
+                y1.max(*y2).max(*y3) + 1.0,
+                width,
+                height,
+            ),
+        }
+    }
+
+    pub fn random(
+        kind: ShapeKind,
+        rng: &mut SmallRng,
+        width: usize,
+        height: usize,
+        focus: (f64, f64),
+    ) -> Self {
+        let (fx, fy) = focus;
+        let max_w = (width as f64 / 8.0).max(2.0);
+        let max_h = (height as f64 / 8.0).max(2.0);
+        let spread = (width.min(height) as f64 / 8.0).max(4.0);
+        match kind {
+            ShapeKind::Circle => Self::Circle {
+                x: fx,
+                y: fy,
+                r: rng.gen_range(1.0..=max_w.min(max_h)),
+            },
+            ShapeKind::Ellipse => Self::Ellipse {
+                x: fx,
+                y: fy,
+                rx: rng.gen_range(1.0..=max_w),
+                ry: rng.gen_range(1.0..=max_h),
+            },
+            ShapeKind::RotatedEllipse => Self::RotatedEllipse {
+                x: fx,
+                y: fy,
+                rx: rng.gen_range(1.0..=max_w),
+                ry: rng.gen_range(1.0..=max_h),
+                angle: rng.gen_range(0.0..180.0),
+            },
+            ShapeKind::Rectangle => Self::Rectangle {
+                x: fx,
+                y: fy,
+                hw: rng.gen_range(1.0..=max_w),
+                hh: rng.gen_range(1.0..=max_h),
+            },
+            ShapeKind::RotatedRectangle => Self::RotatedRectangle {
+                x: fx,
+                y: fy,
+                hw: rng.gen_range(1.0..=max_w),
+                hh: rng.gen_range(1.0..=max_h),
+                angle: rng.gen_range(0.0..180.0),
+            },
+            ShapeKind::Triangle => Self::Triangle {
+                x1: clamp_f64(fx + gaussian(rng, spread), 0.0, width as f64 - 1.0),
+                y1: clamp_f64(fy + gaussian(rng, spread), 0.0, height as f64 - 1.0),
+                x2: clamp_f64(fx + gaussian(rng, spread), 0.0, width as f64 - 1.0),
+                y2: clamp_f64(fy + gaussian(rng, spread), 0.0, height as f64 - 1.0),
+                x3: clamp_f64(fx + gaussian(rng, spread), 0.0, width as f64 - 1.0),
+                y3: clamp_f64(fy + gaussian(rng, spread), 0.0, height as f64 - 1.0),
+            },
+        }
+    }
+
+    pub fn mutate(&self, rng: &mut SmallRng, width: usize, height: usize) -> Self {
+        match self {
+            Self::Circle { x, y, r } => {
+                if rng.gen_bool(0.5) {
+                    Self::Circle {
+                        x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                        y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                        r: *r,
+                    }
+                } else {
+                    Self::Circle {
+                        x: *x,
+                        y: *y,
+                        r: clamp_f64(r + gaussian(rng, 16.0), 1.0, width.max(height) as f64),
+                    }
+                }
+            }
+            Self::Ellipse { x, y, rx, ry } => match rng.gen_range(0..3) {
+                0 => Self::Ellipse {
+                    x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    rx: *rx,
+                    ry: *ry,
+                },
+                1 => Self::Ellipse {
+                    x: *x,
+                    y: *y,
+                    rx: clamp_f64(rx + gaussian(rng, 16.0), 1.0, width as f64),
+                    ry: clamp_f64(ry + gaussian(rng, 16.0), 1.0, height as f64),
+                },
+                _ => Self::Ellipse {
+                    x: clamp_f64(x + gaussian(rng, 8.0), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, 8.0), 0.0, height as f64 - 1.0),
+                    rx: clamp_f64(rx + gaussian(rng, 8.0), 1.0, width as f64),
+                    ry: clamp_f64(ry + gaussian(rng, 8.0), 1.0, height as f64),
+                },
+            },
+            Self::RotatedEllipse {
+                x,
+                y,
+                rx,
+                ry,
+                angle,
+            } => match rng.gen_range(0..4) {
+                0 => Self::RotatedEllipse {
+                    x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    rx: *rx,
+                    ry: *ry,
+                    angle: *angle,
+                },
+                1 => Self::RotatedEllipse {
+                    x: *x,
+                    y: *y,
+                    rx: clamp_f64(rx + gaussian(rng, 16.0), 1.0, width as f64),
+                    ry: clamp_f64(ry + gaussian(rng, 16.0), 1.0, height as f64),
+                    angle: *angle,
+                },
+                2 => Self::RotatedEllipse {
+                    x: *x,
+                    y: *y,
+                    rx: *rx,
+                    ry: *ry,
+                    angle: (angle + gaussian(rng, 25.0)).rem_euclid(180.0),
+                },
+                _ => Self::RotatedEllipse {
+                    x: clamp_f64(x + gaussian(rng, 8.0), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, 8.0), 0.0, height as f64 - 1.0),
+                    rx: *rx,
+                    ry: *ry,
+                    angle: (angle + gaussian(rng, 15.0)).rem_euclid(180.0),
+                },
+            },
+            Self::Rectangle { x, y, hw, hh } => {
+                if rng.gen_bool(0.5) {
+                    Self::Rectangle {
+                        x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                        y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                        hw: *hw,
+                        hh: *hh,
+                    }
+                } else {
+                    Self::Rectangle {
+                        x: *x,
+                        y: *y,
+                        hw: clamp_f64(hw + gaussian(rng, 16.0), 1.0, width as f64),
+                        hh: clamp_f64(hh + gaussian(rng, 16.0), 1.0, height as f64),
+                    }
+                }
+            }
+            Self::RotatedRectangle {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => match rng.gen_range(0..3) {
+                0 => Self::RotatedRectangle {
+                    x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    hw: *hw,
+                    hh: *hh,
+                    angle: *angle,
+                },
+                1 => Self::RotatedRectangle {
+                    x: *x,
+                    y: *y,
+                    hw: clamp_f64(hw + gaussian(rng, 16.0), 1.0, width as f64),
+                    hh: clamp_f64(hh + gaussian(rng, 16.0), 1.0, height as f64),
+                    angle: *angle,
+                },
+                _ => Self::RotatedRectangle {
+                    x: *x,
+                    y: *y,
+                    hw: *hw,
+                    hh: *hh,
+                    angle: (angle + gaussian(rng, 25.0)).rem_euclid(180.0),
+                },
+            },
+            Self::Triangle {
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+            } => match rng.gen_range(0..3) {
+                0 => Self::Triangle {
+                    x1: clamp_f64(x1 + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                    y1: clamp_f64(y1 + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x2: *x2,
+                    y2: *y2,
+                    x3: *x3,
+                    y3: *y3,
+                },
+                1 => Self::Triangle {
+                    x1: *x1,
+                    y1: *y1,
+                    x2: clamp_f64(x2 + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                    y2: clamp_f64(y2 + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x3: *x3,
+                    y3: *y3,
+                },
+                _ => Self::Triangle {
+                    x1: *x1,
+                    y1: *y1,
+                    x2: *x2,
+                    y2: *y2,
+                    x3: clamp_f64(x3 + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
+                    y3: clamp_f64(y3 + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                },
+            },
+        }
+    }
+}
+
+fn gaussian(rng: &mut SmallRng, sigma: f64) -> f64 {
+    let sample: f64 = StandardNormal.sample(rng);
+    sample * sigma
+}
+
+fn clamp_f64(value: f64, lo: f64, hi: f64) -> f64 {
+    value.max(lo).min(hi)
+}
+
+fn clip_bbox(x0: f64, y0: f64, x1: f64, y1: f64, width: usize, height: usize) -> Bbox {
+    let cx0 = x0.floor().max(0.0) as usize;
+    let cy0 = y0.floor().max(0.0) as usize;
+    let cx1 = x1.ceil().min(width as f64) as usize;
+    let cy1 = y1.ceil().min(height as f64) as usize;
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return Bbox::empty();
+    }
+    Bbox {
+        x0: cx0,
+        y0: cy0,
+        x1: cx1,
+        y1: cy1,
+    }
+}

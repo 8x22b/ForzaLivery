@@ -52,3 +52,4 @@ tools/*
 !tools/SplashScreen.gif
 !tools/fd6.ico
 !tools/fd6_128.png
+native/fd6_fastcore/target/
