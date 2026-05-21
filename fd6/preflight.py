@@ -6,6 +6,8 @@ from collections.abc import Sequence
 
 
 RUNTIME_MODULES: tuple[str, ...] = (
+    "numpy",
+    "numpy._core._exceptions",
     "PySide6",
     "PySide6.QtCore",
     "PySide6.QtGui",
