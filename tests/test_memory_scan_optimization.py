@@ -276,6 +276,30 @@ def test_livery_heap_regions_fast_mode_prioritizes_large_regions(monkeypatch) ->
     ]
 
 
+def test_livery_heap_regions_fast_mode_prioritizes_observed_mid_band(monkeypatch) -> None:
+    regions = [
+        MemoryRegion(
+            base=0x3F00_0000 + i * 0x10000,
+            size=(20 - i) * 0x1000,
+            protect=PAGE_READWRITE,
+            type=MEM_PRIVATE,
+        )
+        for i in range(10)
+    ]
+    monkeypatch.setattr("fd6.inject.fh6_injector.LIVERY_FAST_MIN_REGION_SIZE", 0)
+    monkeypatch.setattr("fd6.inject.fh6_injector.LIVERY_FAST_PRIORITY_START_INDEX", 3)
+    monkeypatch.setattr("fd6.inject.fh6_injector.LIVERY_FAST_PRIORITY_END_INDEX", 6)
+
+    ordered = _livery_heap_regions(regions, fast_scan=True)
+
+    assert [r.base for r in ordered[:4]] == [
+        regions[3].base,
+        regions[4].base,
+        regions[5].base,
+        regions[0].base,
+    ]
+
+
 def test_iter_region_blocks_chunks_large_regions(monkeypatch) -> None:
     block_size = 0x100
     region_size = block_size * 3
@@ -582,6 +606,31 @@ def test_rtti_fast_scan_skips_small_noise_and_checks_large_regions(monkeypatch) 
     ) == [(mapped_group, mapped_table)]
     assert (small_base, len(small_heap)) not in proc.reads
     assert (mapped_base, len(mapped_heap)) in proc.reads
+
+
+def test_rtti_fast_scan_prioritizes_observed_mid_band(monkeypatch) -> None:
+    regions = [
+        MemoryRegion(
+            base=0x43A0_0000 + i * 0x10000,
+            size=(20 - i) * 0x1000,
+            protect=PAGE_READWRITE,
+            type=MEM_PRIVATE,
+        )
+        for i in range(10)
+    ]
+    proc = FakeProcess(regions, {})
+    monkeypatch.setattr(rtti_locator, 'RTTI_FAST_MIN_REGION_SIZE', 0)
+    monkeypatch.setattr(rtti_locator, 'RTTI_FAST_PRIORITY_START_INDEX', 3)
+    monkeypatch.setattr(rtti_locator, 'RTTI_FAST_PRIORITY_END_INDEX', 6)
+
+    ordered = rtti_locator._heap_regions(proc, fast_scan=True)
+
+    assert [r.base for r in ordered[:4]] == [
+        regions[3].base,
+        regions[4].base,
+        regions[5].base,
+        regions[0].base,
+    ]
 
 
 def test_rtti_heap_scan_matches_multiple_counts_in_one_pass(monkeypatch) -> None:

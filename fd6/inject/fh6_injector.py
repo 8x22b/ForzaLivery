@@ -39,6 +39,7 @@ from pathlib import Path
 from fd6.inject import Injector, VinylGroupHandle, InjectResult
 from fd6.inject.game_profiles import GameProfile, default_profile
 from fd6.inject.patterns_io import DEFAULT_PATTERNS_PATH, load_patterns
+from fd6.inject.region_order import prioritize_region_band
 from fd6.inject.rtti_locator import find_livery_group_candidates_any as rtti_find_candidates_any
 from fd6.inject.win_process import MemoryRegion, ProcessHandle, find_process_id
 
@@ -90,6 +91,8 @@ MIN_LIVERY_GROUP_REGION_SIZE = TABLE_OFF + 8
 LIVERY_SCAN_BLOCK_SIZE = 8 * 1024 * 1024
 LIVERY_DEFERRED_REGION_SIZE = 64 * 1024 * 1024
 LIVERY_FAST_MIN_REGION_SIZE = 1 * 1024 * 1024
+LIVERY_FAST_PRIORITY_START_INDEX = 120
+LIVERY_FAST_PRIORITY_END_INDEX = 240
 _LIVERY_GROUP_CACHE: dict[tuple[int, str], tuple[int, int, int]] = {}
 
 
@@ -181,7 +184,12 @@ def _livery_heap_regions(regions: list[MemoryRegion], fast_scan: bool = False) -
     ]
     if fast_scan:
         likely = [r for r in candidates if r.size >= LIVERY_FAST_MIN_REGION_SIZE]
-        return sorted(likely, key=lambda r: (-r.size, not r.is_private))
+        ranked = sorted(likely, key=lambda r: (-r.size, not r.is_private))
+        return prioritize_region_band(
+            ranked,
+            LIVERY_FAST_PRIORITY_START_INDEX,
+            LIVERY_FAST_PRIORITY_END_INDEX,
+        )
     return sorted(
         candidates,
         key=lambda r: (

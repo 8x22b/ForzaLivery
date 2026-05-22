@@ -46,6 +46,7 @@ from collections.abc import Iterator
 from ctypes import wintypes
 from dataclasses import dataclass
 
+from fd6.inject.region_order import prioritize_region_band
 from fd6.inject.win_process import ProcessHandle
 
 
@@ -58,6 +59,8 @@ class _MemorySnapshot:
 RTTI_SCAN_BLOCK_SIZE = 8 * 1024 * 1024
 RTTI_DEFERRED_REGION_SIZE = 64 * 1024 * 1024
 RTTI_FAST_MIN_REGION_SIZE = 1 * 1024 * 1024
+RTTI_FAST_PRIORITY_START_INDEX = 120
+RTTI_FAST_PRIORITY_END_INDEX = 240
 
 
 def _is_user_ptr(val: int) -> bool:
@@ -125,7 +128,12 @@ def _heap_regions(proc: ProcessHandle, fast_scan: bool = False):
     ]
     if fast_scan:
         likely = [region for region in regions if region.size >= RTTI_FAST_MIN_REGION_SIZE]
-        return sorted(likely, key=lambda region: (-region.size, not region.is_private))
+        ranked = sorted(likely, key=lambda region: (-region.size, not region.is_private))
+        return prioritize_region_band(
+            ranked,
+            RTTI_FAST_PRIORITY_START_INDEX,
+            RTTI_FAST_PRIORITY_END_INDEX,
+        )
     regions = [region for region in regions if region.is_private]
     return sorted(regions, key=lambda region: (region.size > RTTI_DEFERRED_REGION_SIZE, region.size))
 
