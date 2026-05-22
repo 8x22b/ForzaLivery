@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from fd6.shapegen.engine import Engine, EngineConfig
 from fd6.shapegen.fastcore_loader import load_fastcore
@@ -11,6 +12,22 @@ def _make_target(size: int = 32) -> np.ndarray:
     arr = np.full((size, size, 3), 220, dtype=np.uint8)
     arr[10:24, 8:22] = (30, 60, 230)
     return arr
+
+
+def _run_engine(
+    profile: Profile,
+    target: np.ndarray | None = None,
+    alpha_mask: np.ndarray | None = None,
+    seed: int = 123,
+) -> tuple[Engine, object]:
+    engine_target = target if target is not None else _make_target()
+    engine = Engine(engine_target, EngineConfig(profile=profile, seed=seed), alpha_mask)
+    done = None
+    for event in engine.run():
+        if event.kind == "done":
+            done = event
+    assert done is not None
+    return engine, done
 
 
 def test_fastcore_cpu_backend_name_is_stable() -> None:
@@ -31,7 +48,6 @@ def test_fastcore_cpu_backend_name_is_stable() -> None:
 
 
 def test_engine_runs_with_gpu_backend_request() -> None:
-    target = _make_target()
     profile = Profile(
         name="gpu-proto",
         compute_backend="gpu",
@@ -44,11 +60,66 @@ def test_engine_runs_with_gpu_backend_request() -> None:
         max_threads=1,
         shape_types=["rotated_ellipse", "circle", "triangle"],
     )
-    engine = Engine(target, EngineConfig(profile=profile, seed=123))
+    engine, done = _run_engine(profile)
     assert engine.backend in {"cpu", "gpu"}
-    done = None
-    for event in engine.run():
-        if event.kind == "done":
-            done = event
-    assert done is not None
     assert len(engine.shapes) <= profile.stop_at
+    assert done.rms <= engine.start_rms
+
+
+def test_gpu_backend_matches_cpu_rms_on_deterministic_target() -> None:
+    cpu_profile = Profile(
+        name="cpu-check",
+        compute_backend="cpu",
+        stop_at=6,
+        random_samples=24,
+        mutated_samples=8,
+        preview_every=6,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        shape_types=["rotated_ellipse", "circle", "triangle"],
+    )
+    gpu_profile = Profile(
+        name="gpu-check",
+        compute_backend="gpu",
+        stop_at=6,
+        random_samples=24,
+        mutated_samples=8,
+        preview_every=6,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        shape_types=["rotated_ellipse", "circle", "triangle"],
+    )
+    target = _make_target(40)
+
+    cpu_engine, cpu_done = _run_engine(cpu_profile, target=target)
+    gpu_engine, gpu_done = _run_engine(gpu_profile, target=target)
+
+    assert gpu_engine.backend in {"cpu", "gpu"}
+    assert len(cpu_engine.shapes) == len(gpu_engine.shapes)
+    assert gpu_done.rms == pytest.approx(cpu_done.rms, abs=1e-6)
+
+
+def test_gpu_backend_handles_alpha_mask_generation() -> None:
+    target = _make_target(48)
+    mask = np.zeros((48, 48), dtype=np.uint8)
+    mask[8:40, 12:36] = 255
+    profile = Profile(
+        name="gpu-sticker",
+        compute_backend="gpu",
+        stop_at=5,
+        random_samples=30,
+        mutated_samples=10,
+        preview_every=5,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        shape_types=["rotated_ellipse", "circle", "triangle"],
+    )
+
+    engine, done = _run_engine(profile, target=target, alpha_mask=mask)
+
+    assert engine.backend in {"cpu", "gpu"}
+    assert len(engine.shapes) <= profile.stop_at
+    assert done.rms <= engine.start_rms

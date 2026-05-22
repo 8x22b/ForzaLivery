@@ -25,6 +25,16 @@ const FIXED_ALPHA: u32 = 128u;
 const OVERLAP_NUMERATOR: u32 = 995u;
 const OVERLAP_DENOMINATOR: u32 = 1000u;
 const DEG_TO_RAD: f32 = 0.017453292519943295;
+const WORKGROUP_SIZE: u32 = 64u;
+
+var<workgroup> partial_rsum: array<f32, 64>;
+var<workgroup> partial_gsum: array<f32, 64>;
+var<workgroup> partial_bsum: array<f32, 64>;
+var<workgroup> partial_improvement: array<f32, 64>;
+var<workgroup> partial_body_count: array<u32, 64>;
+var<workgroup> partial_effective_count: array<u32, 64>;
+var<workgroup> shared_color: vec4<u32>;
+var<workgroup> shared_counts: vec4<u32>;
 
 fn unpack_r(pixel: u32) -> u32 {
   return pixel & 255u;
@@ -115,13 +125,20 @@ fn invalid_result() -> CandidateOutput {
 }
 
 @compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let candidate_index = gid.x;
+fn main(
+  @builtin(workgroup_id) workgroup_id: vec3<u32>,
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+  let candidate_index = workgroup_id.x;
   if candidate_index >= params.dims.z {
     return;
   }
 
   let shape = candidates[candidate_index];
+  let lane = local_id.x;
+  let bbox_width = shape.bbox.z - shape.bbox.x;
+  let bbox_height = shape.bbox.w - shape.bbox.y;
+  let bbox_area = bbox_width * bbox_height;
   var rsum = 0.0;
   var gsum = 0.0;
   var bsum = 0.0;
@@ -131,71 +148,127 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let alpha_f = f32(FIXED_ALPHA) / 255.0;
   let inv_alpha = 1.0 - alpha_f;
 
-  for (var y = shape.bbox.y; y < shape.bbox.w; y = y + 1u) {
-    for (var x = shape.bbox.x; x < shape.bbox.z; x = x + 1u) {
-      if (!inside_shape(shape, x, y)) {
-        continue;
-      }
-      body_count = body_count + 1u;
-      let offset = pixel_offset(x, y);
-      if (has_alpha && unpack_a(target_pixels[offset]) == 0u) {
-        continue;
-      }
-      let target_px = target_pixels[offset];
-      let current_px = canvas_pixels[offset];
-      rsum = rsum + (f32(unpack_r(target_px)) - inv_alpha * f32(unpack_r(current_px))) / alpha_f;
-      gsum = gsum + (f32(unpack_g(target_px)) - inv_alpha * f32(unpack_g(current_px))) / alpha_f;
-      bsum = bsum + (f32(unpack_b(target_px)) - inv_alpha * f32(unpack_b(current_px))) / alpha_f;
-      effective_count = effective_count + 1u;
+  for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
+    let x = shape.bbox.x + (pixel % bbox_width);
+    let y = shape.bbox.y + (pixel / bbox_width);
+    if (!inside_shape(shape, x, y)) {
+      continue;
+    }
+    body_count = body_count + 1u;
+    let offset = pixel_offset(x, y);
+    let target_px = target_pixels[offset];
+    if (has_alpha && unpack_a(target_px) == 0u) {
+      continue;
+    }
+    let current_px = canvas_pixels[offset];
+    rsum = rsum + (f32(unpack_r(target_px)) - inv_alpha * f32(unpack_r(current_px))) / alpha_f;
+    gsum = gsum + (f32(unpack_g(target_px)) - inv_alpha * f32(unpack_g(current_px))) / alpha_f;
+    bsum = bsum + (f32(unpack_b(target_px)) - inv_alpha * f32(unpack_b(current_px))) / alpha_f;
+    effective_count = effective_count + 1u;
+  }
+
+  partial_rsum[lane] = rsum;
+  partial_gsum[lane] = gsum;
+  partial_bsum[lane] = bsum;
+  partial_body_count[lane] = body_count;
+  partial_effective_count[lane] = effective_count;
+  workgroupBarrier();
+
+  var stride = WORKGROUP_SIZE / 2u;
+  loop {
+    if (stride == 0u) {
+      break;
+    }
+    if (lane < stride) {
+      partial_rsum[lane] = partial_rsum[lane] + partial_rsum[lane + stride];
+      partial_gsum[lane] = partial_gsum[lane] + partial_gsum[lane + stride];
+      partial_bsum[lane] = partial_bsum[lane] + partial_bsum[lane + stride];
+      partial_body_count[lane] = partial_body_count[lane] + partial_body_count[lane + stride];
+      partial_effective_count[lane] = partial_effective_count[lane] + partial_effective_count[lane + stride];
+    }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+
+  if (lane == 0u) {
+    let total_body = partial_body_count[0];
+    let total_effective = partial_effective_count[0];
+    if (
+      total_body == 0u ||
+      total_effective == 0u ||
+      (has_alpha && total_effective * OVERLAP_DENOMINATOR < total_body * OVERLAP_NUMERATOR)
+    ) {
+      shared_color = vec4<u32>(0u);
+      shared_counts = vec4<u32>(0u);
+      results[candidate_index] = invalid_result();
+    } else {
+      let count_f = f32(total_effective);
+      shared_color = vec4<u32>(
+        u32(clamp(partial_rsum[0] / count_f, 0.0, 255.0)),
+        u32(clamp(partial_gsum[0] / count_f, 0.0, 255.0)),
+        u32(clamp(partial_bsum[0] / count_f, 0.0, 255.0)),
+        FIXED_ALPHA,
+      );
+      shared_counts = vec4<u32>(total_effective, total_body, 1u, 0u);
     }
   }
-
-  if (body_count == 0u || effective_count == 0u) {
-    results[candidate_index] = invalid_result();
+  workgroupBarrier();
+  if (shared_counts.z == 0u) {
     return;
   }
-  if (has_alpha && effective_count * OVERLAP_DENOMINATOR < body_count * OVERLAP_NUMERATOR) {
-    results[candidate_index] = invalid_result();
-    return;
-  }
-
-  let count_f = f32(effective_count);
-  let sr = u32(clamp(rsum / count_f, 0.0, 255.0));
-  let sg = u32(clamp(gsum / count_f, 0.0, 255.0));
-  let sb = u32(clamp(bsum / count_f, 0.0, 255.0));
+  let sr = shared_color.x;
+  let sg = shared_color.y;
+  let sb = shared_color.z;
 
   var improvement = 0.0;
-  for (var y = shape.bbox.y; y < shape.bbox.w; y = y + 1u) {
-    for (var x = shape.bbox.x; x < shape.bbox.z; x = x + 1u) {
-      if (!inside_shape(shape, x, y)) {
-        continue;
-      }
-      let offset = pixel_offset(x, y);
-      if (has_alpha && unpack_a(target_pixels[offset]) == 0u) {
-        continue;
-      }
-      let target_px = target_pixels[offset];
-      let current_px = canvas_pixels[offset];
-      let tr = f32(unpack_r(target_px));
-      let tg = f32(unpack_g(target_px));
-      let tb = f32(unpack_b(target_px));
-      let cr = unpack_r(current_px);
-      let cg = unpack_g(current_px);
-      let cb = unpack_b(current_px);
-      let nr = f32(blend_channel(cr, sr));
-      let ng = f32(blend_channel(cg, sg));
-      let nb = f32(blend_channel(cb, sb));
-      let old_sq = (tr - f32(cr)) * (tr - f32(cr))
-        + (tg - f32(cg)) * (tg - f32(cg))
-        + (tb - f32(cb)) * (tb - f32(cb));
-      let new_sq = (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
-      improvement = improvement + (old_sq - new_sq);
+  for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
+    let x = shape.bbox.x + (pixel % bbox_width);
+    let y = shape.bbox.y + (pixel / bbox_width);
+    if (!inside_shape(shape, x, y)) {
+      continue;
     }
+    let offset = pixel_offset(x, y);
+    let target_px = target_pixels[offset];
+    if (has_alpha && unpack_a(target_px) == 0u) {
+      continue;
+    }
+    let current_px = canvas_pixels[offset];
+    let tr = f32(unpack_r(target_px));
+    let tg = f32(unpack_g(target_px));
+    let tb = f32(unpack_b(target_px));
+    let cr = unpack_r(current_px);
+    let cg = unpack_g(current_px);
+    let cb = unpack_b(current_px);
+    let nr = f32(blend_channel(cr, sr));
+    let ng = f32(blend_channel(cg, sg));
+    let nb = f32(blend_channel(cb, sb));
+    let old_sq = (tr - f32(cr)) * (tr - f32(cr))
+      + (tg - f32(cg)) * (tg - f32(cg))
+      + (tb - f32(cb)) * (tb - f32(cb));
+    let new_sq = (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
+    improvement = improvement + (old_sq - new_sq);
   }
 
-  results[candidate_index] = CandidateOutput(
-    vec4<f32>(improvement, 0.0, 0.0, 0.0),
-    vec4<u32>(sr, sg, sb, FIXED_ALPHA),
-    vec4<u32>(effective_count, body_count, 1u, 0u),
-  );
+  partial_improvement[lane] = improvement;
+  workgroupBarrier();
+
+  stride = WORKGROUP_SIZE / 2u;
+  loop {
+    if (stride == 0u) {
+      break;
+    }
+    if (lane < stride) {
+      partial_improvement[lane] = partial_improvement[lane] + partial_improvement[lane + stride];
+    }
+    workgroupBarrier();
+    stride = stride / 2u;
+  }
+
+  if (lane == 0u) {
+    results[candidate_index] = CandidateOutput(
+      vec4<f32>(partial_improvement[0], 0.0, 0.0, 0.0),
+      shared_color,
+      shared_counts,
+    );
+  }
 }

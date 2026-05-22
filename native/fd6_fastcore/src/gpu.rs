@@ -1,14 +1,9 @@
 use std::sync::mpsc;
-
 use bytemuck::{cast_slice, bytes_of, Pod, Zeroable};
 use wgpu::util::DeviceExt;
-
 use crate::engine_math::{pack_rgb, pack_rgb_pixels};
 use crate::types::{ScoredCandidate, ShapeRecord};
-
 const FIXED_ALPHA: u8 = 128;
-const WORKGROUP_SIZE: u32 = 64;
-
 pub enum SearchBackend {
     Cpu,
     GpuPrototype(GpuBatchScorer),
@@ -39,7 +34,6 @@ impl SearchBackend {
         }
     }
 }
-
 pub struct GpuBatchScorer {
     width: usize,
     height: usize,
@@ -50,6 +44,7 @@ pub struct GpuBatchScorer {
     target_buffer: wgpu::Buffer,
     canvas_buffer: wgpu::Buffer,
     params_buffer: wgpu::Buffer,
+    buffers: Option<GpuBuffers>,
     alpha_present: u32,
     canvas_revision: Option<u64>,
 }
@@ -145,6 +140,7 @@ impl GpuBatchScorer {
             target_buffer,
             canvas_buffer,
             params_buffer,
+            buffers: None,
             alpha_present,
             canvas_revision: None,
         })
@@ -170,23 +166,13 @@ impl GpuBatchScorer {
             .map(|shape| GpuCandidate::from_shape(shape, self.width, self.height))
             .collect();
         let output_size = (std::mem::size_of::<GpuResult>() * gpu_candidates.len()) as u64;
-        let candidate_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("fd6_gpu_candidates"),
-            contents: cast_slice(&gpu_candidates),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let output_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fd6_gpu_output"),
-            size: output_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fd6_gpu_readback"),
-            size: output_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        self.ensure_buffers(gpu_candidates.len());
+        let buffers = self
+            .buffers
+            .as_ref()
+            .ok_or_else(|| "GPU buffers were not initialized".to_string())?;
+        self.queue
+            .write_buffer(&buffers.candidate_buffer, 0, cast_slice(&gpu_candidates));
         self.queue.write_buffer(
             &self.params_buffer,
             0,
@@ -194,18 +180,6 @@ impl GpuBatchScorer {
                 dims: [self.width as u32, self.height as u32, gpu_candidates.len() as u32, self.alpha_present],
             }),
         );
-
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("fd6_gpu_bind_group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                bind_group_entry(0, &self.target_buffer),
-                bind_group_entry(1, &self.canvas_buffer),
-                bind_group_entry(2, &candidate_buffer),
-                bind_group_entry(3, &output_buffer),
-                bind_group_entry(4, &self.params_buffer),
-            ],
-        });
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("fd6_gpu_encoder"),
@@ -216,13 +190,13 @@ impl GpuBatchScorer {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(div_ceil_u32(gpu_candidates.len() as u32, WORKGROUP_SIZE), 1, 1);
+            pass.set_bind_group(0, &buffers.bind_group, &[]);
+            pass.dispatch_workgroups(gpu_candidates.len() as u32, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&output_buffer, 0, &readback, 0, output_size);
+        encoder.copy_buffer_to_buffer(&buffers.output_buffer, 0, &buffers.readback_buffer, 0, output_size);
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = readback.slice(..);
+        let slice = buffers.readback_buffer.slice(..output_size);
         let (tx, rx) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
@@ -235,7 +209,7 @@ impl GpuBatchScorer {
         let mapped = slice.get_mapped_range();
         let raw: Vec<GpuResult> = cast_slice(&mapped).to_vec();
         drop(mapped);
-        readback.unmap();
+        buffers.readback_buffer.unmap();
 
         Ok(shapes
             .iter()
@@ -244,8 +218,80 @@ impl GpuBatchScorer {
             .filter_map(|(shape, result)| result.to_scored(shape))
             .collect())
     }
+    fn ensure_buffers(&mut self, capacity: usize) {
+        if self
+            .buffers
+            .as_ref()
+            .map(|buffers| buffers.capacity >= capacity)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        self.buffers = Some(GpuBuffers::new(
+            &self.device,
+            &self.bind_group_layout,
+            &self.target_buffer,
+            &self.canvas_buffer,
+            &self.params_buffer,
+            capacity.max(1),
+        ));
+    }
 }
 
+struct GpuBuffers {
+    capacity: usize,
+    candidate_buffer: wgpu::Buffer,
+    output_buffer: wgpu::Buffer,
+    readback_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+impl GpuBuffers {
+    fn new(
+        device: &wgpu::Device,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        target_buffer: &wgpu::Buffer,
+        canvas_buffer: &wgpu::Buffer,
+        params_buffer: &wgpu::Buffer,
+        capacity: usize,
+    ) -> Self {
+        let candidate_buffer = create_buffer(
+            device,
+            "fd6_gpu_candidates",
+            std::mem::size_of::<GpuCandidate>() as u64 * capacity as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let output_buffer = create_buffer(
+            device,
+            "fd6_gpu_output",
+            std::mem::size_of::<GpuResult>() as u64 * capacity as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let readback_buffer = create_buffer(
+            device,
+            "fd6_gpu_readback",
+            std::mem::size_of::<GpuResult>() as u64 * capacity as u64,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fd6_gpu_bind_group"),
+            layout: bind_group_layout,
+            entries: &[
+                bind_group_entry(0, target_buffer),
+                bind_group_entry(1, canvas_buffer),
+                bind_group_entry(2, &candidate_buffer),
+                bind_group_entry(3, &output_buffer),
+                bind_group_entry(4, params_buffer),
+            ],
+        });
+        Self {
+            capacity,
+            candidate_buffer,
+            output_buffer,
+            readback_buffer,
+            bind_group,
+        }
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct EvalParams {
@@ -312,7 +358,6 @@ impl GpuCandidate {
         }
     }
 }
-
 impl GpuResult {
     fn to_scored(self, shape: ShapeRecord) -> Option<ScoredCandidate> {
         if self.counts[2] == 0 {
@@ -330,12 +375,16 @@ impl GpuResult {
         })
     }
 }
-
 fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
-        binding,
-        resource: buffer.as_entire_binding(),
-    }
+    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+}
+fn create_buffer(device: &wgpu::Device, label: &'static str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
 }
 
 fn storage_layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -349,10 +398,6 @@ fn storage_layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutE
         },
         count: None,
     }
-}
-
-fn div_ceil_u32(value: u32, divisor: u32) -> u32 {
-    (value + divisor - 1) / divisor
 }
 
 fn pack_target_with_alpha(target: &[u8], alpha_mask: Option<&[u8]>) -> Vec<u32> {
