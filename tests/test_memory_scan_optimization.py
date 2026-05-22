@@ -16,10 +16,13 @@ from fd6.inject.fh6_injector import (
     TABLE_OFF,
     _count_valid_layers,
     _score_layer,
+    _is_aligned_user_ptr,
     locate_livery_group,
+    locate_livery_group_any,
 )
 from fd6.inject.win_process import (
     MEM_IMAGE,
+    MEM_MAPPED,
     MEM_PRIVATE,
     PAGE_EXECUTE_READ,
     PAGE_READWRITE,
@@ -80,6 +83,15 @@ def test_score_layer_uses_single_layer_window_read() -> None:
     assert proc.reads == [(layer_addr + LAYER_READ_START, LAYER_READ_SIZE)]
 
 
+def test_score_layer_rejects_unaligned_layer_pointer_without_reading() -> None:
+    layer_addr = 0x1000_0001
+    proc = FakeProcess([], {layer_addr: _valid_layer()})
+
+    assert _score_layer(proc, layer_addr) == 0
+    assert proc.reads == []
+    assert _is_aligned_user_ptr(layer_addr) is False
+
+
 def test_score_layer_falls_back_to_field_reads_when_window_is_unreadable() -> None:
     layer_addr = 0x1000_0000
     denied = {(layer_addr + LAYER_READ_START, LAYER_READ_SIZE)}
@@ -126,6 +138,101 @@ def test_locate_livery_group_uses_scanned_region_for_table_pointer() -> None:
     assert (group_addr + TABLE_OFF, 8) not in proc.reads
 
 
+def test_locate_livery_group_skips_unaligned_count_hits_without_table_reads() -> None:
+    layer_count = 4
+    heap_base = 0x3000_0000
+    unaligned_group = heap_base + 0x101
+    heap = bytearray(0x400)
+    struct.pack_into('<H', heap, unaligned_group - heap_base + COUNT_OFF, layer_count)
+    proc = FakeProcess([_region(heap_base, bytes(heap))], {heap_base: bytes(heap)})
+
+    assert locate_livery_group(proc, layer_count) is None
+    assert (unaligned_group + TABLE_OFF, 8) not in proc.reads
+
+
+def test_locate_livery_group_scans_private_regions_before_mapped_regions() -> None:
+    layer_count = 4
+    private_base = 0x3300_0000
+    mapped_base = 0x3400_0000
+    group_addr = private_base + 0x100
+    table_addr = 0x3500_0000
+    layer_addrs = [0x3600_0000 + i * 0x1000 for i in range(layer_count)]
+
+    private_heap = bytearray(0x400)
+    struct.pack_into('<H', private_heap, group_addr - private_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', private_heap, group_addr - private_base + TABLE_OFF, table_addr)
+    mapped_heap = b'\x00' * 0x1000
+    memory = {
+        private_base: bytes(private_heap),
+        mapped_base: mapped_heap,
+        table_addr: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    regions = [
+        _region(mapped_base, mapped_heap, MEM_MAPPED),
+        _region(private_base, bytes(private_heap)),
+    ]
+    proc = FakeProcess(regions, memory)
+
+    assert locate_livery_group(proc, layer_count) == (group_addr, table_addr)
+    assert proc.reads[0] == (private_base, len(private_heap))
+    assert (mapped_base, len(mapped_heap)) not in proc.reads
+
+
+def test_locate_livery_group_any_scans_region_once_for_multiple_counts() -> None:
+    layer_count = 8
+    heap_base = 0x3700_0000
+    group_addr = heap_base + 0x100
+    table_addr = 0x3800_0000
+    layer_addrs = [0x3900_0000 + i * 0x1000 for i in range(layer_count)]
+
+    heap = bytearray(0x400)
+    struct.pack_into('<H', heap, group_addr - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, group_addr - heap_base + TABLE_OFF, table_addr)
+    memory = {
+        heap_base: bytes(heap),
+        table_addr: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    proc = FakeProcess([_region(heap_base, bytes(heap))], memory)
+
+    assert locate_livery_group_any(proc, [4, layer_count]) == (group_addr, table_addr, layer_count)
+    assert proc.reads.count((heap_base, len(heap))) == 1
+    assert (group_addr + TABLE_OFF, 8) not in proc.reads
+
+
+def test_locate_livery_group_any_keeps_requested_count_priority() -> None:
+    preferred_count = 4
+    fallback_count = 8
+    heap_base = 0x3A00_0000
+    fallback_group = heap_base + 0x100
+    preferred_group = heap_base + 0x200
+    fallback_table = 0x3B00_0000
+    preferred_table = 0x3C00_0000
+    fallback_layers = [0x3D00_0000 + i * 0x1000 for i in range(fallback_count)]
+    preferred_layers = [0x3E00_0000 + i * 0x1000 for i in range(preferred_count)]
+
+    heap = bytearray(0x500)
+    struct.pack_into('<H', heap, fallback_group - heap_base + COUNT_OFF, fallback_count)
+    struct.pack_into('<Q', heap, fallback_group - heap_base + TABLE_OFF, fallback_table)
+    struct.pack_into('<H', heap, preferred_group - heap_base + COUNT_OFF, preferred_count)
+    struct.pack_into('<Q', heap, preferred_group - heap_base + TABLE_OFF, preferred_table)
+    memory = {
+        heap_base: bytes(heap),
+        fallback_table: _table(fallback_layers),
+        preferred_table: _table(preferred_layers),
+        **{addr: _valid_layer() for addr in fallback_layers + preferred_layers},
+    }
+    proc = FakeProcess([_region(heap_base, bytes(heap))], memory)
+
+    assert locate_livery_group_any(proc, [preferred_count, fallback_count]) == (
+        preferred_group,
+        preferred_table,
+        preferred_count,
+    )
+    assert proc.reads.count((heap_base, len(heap))) == 1
+
+
 def test_rtti_vtable_scan_reads_image_region_once() -> None:
     module_base = 0x1400_0000
     class_name = b'.?AVCLiveryGroup@@'
@@ -168,3 +275,28 @@ def test_rtti_heap_scan_uses_scanned_region_for_count_and_table(monkeypatch) -> 
     assert (heap_base, len(heap)) in proc.reads
     assert (group_addr + COUNT_OFF, 4) not in proc.reads
     assert (group_addr + TABLE_OFF, 8) not in proc.reads
+
+
+def test_rtti_heap_scan_uses_one_pass_for_multiple_vtables(monkeypatch) -> None:
+    layer_count = 4
+    heap_base = 0x4200_0000
+    group_addr = heap_base + 0x80
+    table_addr = 0x4300_0000
+    vtables = [0x1400_0708, 0x1400_0808]
+    heap = bytearray(0x300)
+    struct.pack_into('<Q', heap, group_addr - heap_base, vtables[1])
+    struct.pack_into('<H', heap, group_addr - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, group_addr - heap_base + TABLE_OFF, table_addr)
+    proc = FakeProcess([_region(heap_base, bytes(heap))], {heap_base: bytes(heap)})
+    profile = SimpleNamespace(
+        rtti_class_name=b'.?AVCLiveryGroup@@',
+        livery_count_offset=COUNT_OFF,
+        layer_table_offset=TABLE_OFF,
+    )
+    monkeypatch.setattr(rtti_locator, '_get_main_module_base', lambda _pid: 0x1400_0000)
+    monkeypatch.setattr(rtti_locator, '_find_clivery_group_vtables', lambda *args, **kwargs: vtables)
+
+    assert rtti_locator.find_livery_group_candidates(proc, 1234, profile, layer_count) == [
+        (group_addr, table_addr)
+    ]
+    assert proc.reads == [(heap_base, len(heap))]

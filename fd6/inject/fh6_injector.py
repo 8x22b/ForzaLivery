@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import re
 import struct
 from ctypes import wintypes
 from pathlib import Path
@@ -134,6 +135,10 @@ def _is_user_ptr(val: int) -> bool:
     return 0x000001000000 < val < 0x800000000000
 
 
+def _is_aligned_user_ptr(val: int) -> bool:
+    return _is_user_ptr(val) and val % 8 == 0
+
+
 def _read_u64(proc: ProcessHandle, addr: int) -> int:
     b = proc.try_read(addr, 8)
     return struct.unpack('<Q', b)[0] if b and len(b) == 8 else 0
@@ -152,6 +157,25 @@ def _read_layer_pointers(proc: ProcessHandle, table_addr: int, layer_count: int)
     if data and len(data) == size:
         return [item[0] for item in struct.iter_unpack('<Q', data)]
     return [_read_u64(proc, table_addr + i * 8) for i in range(layer_count)]
+
+
+def _layer_count_patterns(layer_counts: list[int]) -> dict[bytes, int]:
+    return {struct.pack('<H', count): count for count in layer_counts}
+
+
+def _iter_layer_count_hits(data: bytes, patterns: dict[bytes, int]) -> list[tuple[int, int]]:
+    if len(patterns) == 1:
+        pattern, count = next(iter(patterns.items()))
+        hits: list[tuple[int, int]] = []
+        start = 0
+        while True:
+            pos = data.find(pattern, start)
+            if pos < 0:
+                return hits
+            hits.append((pos, count))
+            start = pos + 1
+    regex = re.compile(b'(?=(' + b'|'.join(re.escape(pattern) for pattern in patterns) + b'))')
+    return [(match.start(), patterns[match.group(1)]) for match in regex.finditer(data)]
 
 
 def _read_2f(proc: ProcessHandle, addr: int) -> tuple[float, float] | None:
@@ -183,7 +207,7 @@ def _score_layer(proc: ProcessHandle, lptr: int) -> int:
     tight values (position within image canvas, scale ~32-64 / 63, rotation 0,
     color RGBA with alpha 255 or 0, shape_id == 102 for ellipse, mask == 0).
     """
-    if not _is_user_ptr(lptr):
+    if not _is_aligned_user_ptr(lptr):
         return 0
     data = _read_layer_window(proc, lptr)
     if data is not None:
@@ -255,7 +279,7 @@ def _loose_validate_layer(proc: ProcessHandle, lptr: int) -> bool:
     and scale fields. This lets the Upload JSON re-injection workflow target
     groups whose layers carry our previously-written values.
     """
-    if not _is_user_ptr(lptr):
+    if not _is_aligned_user_ptr(lptr):
         return False
     data = _read_layer_window(proc, lptr)
     if data is not None:
@@ -312,39 +336,54 @@ def locate_livery_group(
     sphere-template layer table has uniform, valid fields across all entries,
     so a 16/16 perfect score is the right bar.
     """
-    pattern = struct.pack('<H', layer_count)
-    regions = [r for r in proc.enumerate_regions() if r.readable and r.writable and not r.is_image]
-    regions.sort(key=lambda r: r.size, reverse=True)
+    result = locate_livery_group_any(proc, [layer_count], progress_cb, max_candidates)
+    if result is None:
+        return None
+    group_addr, table_addr, _count = result
+    return group_addr, table_addr
+
+
+def locate_livery_group_any(
+    proc: ProcessHandle,
+    layer_counts: list[int],
+    progress_cb=None,
+    max_candidates: int = 200000,
+) -> tuple[int, int, int] | None:
+    ordered_counts = list(dict.fromkeys(count for count in layer_counts if count > 0))
+    if not ordered_counts:
+        return None
+    patterns = _layer_count_patterns(ordered_counts)
+    all_regions = [r for r in proc.enumerate_regions() if r.readable and r.writable and not r.is_image]
+    private_regions = sorted((r for r in all_regions if r.is_private), key=lambda r: r.size, reverse=True)
+    other_regions = sorted((r for r in all_regions if not r.is_private), key=lambda r: r.size, reverse=True)
+    regions = private_regions + other_regions
     total = len(regions)
     candidates = 0
-    perfect: list[tuple[int, int]] = []  # (group_addr, table_addr) all 16/16
+    perfect: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
     for i, r in enumerate(regions):
         data = proc.try_read(r.base, r.size)
         if data is None:
             if progress_cb: progress_cb(i + 1, total, candidates)
             continue
-        start = 0
-        while True:
-            pos = data.find(pattern, start)
-            if pos < 0:
-                break
-            start = pos + 1
+        for pos, found_count in _iter_layer_count_hits(data, patterns):
             candidates += 1
             if candidates > max_candidates:
                 if progress_cb: progress_cb(i + 1, total, candidates)
-                return _pick_best_perfect(proc, perfect, layer_count)
+                return _pick_best_located_count(perfect, ordered_counts)
             count_addr = r.base + pos
             group_addr = count_addr - COUNT_OFF
             if group_addr < r.base:
                 continue
+            if group_addr % 8 != 0:
+                continue
             table_addr = _read_u64_from_region(data, r.base, group_addr + TABLE_OFF)
             if table_addr is None:
                 table_addr = _read_u64(proc, group_addr + TABLE_OFF)
-            if not _is_user_ptr(table_addr):
+            if not _is_aligned_user_ptr(table_addr):
                 continue
             # STRICT: require ALL 16 sampled layers to score 5/5.
             ok = True
-            sample_n = min(layer_count, 16)
+            sample_n = min(found_count, 16)
             for lptr in _read_layer_pointers(proc, table_addr, sample_n):
                 if _score_layer(proc, lptr) < 5:
                     ok = False
@@ -357,43 +396,28 @@ def locate_livery_group(
                 # The risk (multiple fresh templates in memory simultaneously,
                 # picking a non-active one) is unchanged from the prior behavior,
                 # which already used "first by sort order" as the tiebreaker.
-                valid_full = _count_valid_layers(proc, table_addr, layer_count)
-                if valid_full >= layer_count * SPHERE_FULL_TABLE_THRESHOLD:
+                valid_full = _count_valid_layers(proc, table_addr, found_count)
+                if valid_full >= found_count * SPHERE_FULL_TABLE_THRESHOLD:
                     if progress_cb:
-                        progress_cb(i + 1, total, len(perfect) + 1)
-                    return (group_addr, table_addr)
-                perfect.append((group_addr, table_addr))
-        if progress_cb: progress_cb(i + 1, total, len(perfect))
-    return _pick_best_perfect(proc, perfect, layer_count)
+                        progress_cb(i + 1, total, sum(len(items) for items in perfect.values()) + 1)
+                    if found_count == ordered_counts[0]:
+                        return (group_addr, table_addr, found_count)
+                    perfect[found_count].append((valid_full, group_addr, table_addr))
+        if progress_cb: progress_cb(i + 1, total, sum(len(items) for items in perfect.values()))
+    return _pick_best_located_count(perfect, ordered_counts)
 
 
-def _pick_best_perfect(
-    proc: ProcessHandle, perfect: list[tuple[int, int]], layer_count: int,
-) -> tuple[int, int] | None:
-    """Among perfect candidates, pick the one whose *full* table validates best.
-
-    Reads ALL layer pointers (not just first 16) and counts how many score 5/5.
-    The real LiveryGroup will have all (or nearly all) of its layers fully valid;
-    accidental matches that happened to have valid first-16 will fall off here.
-    """
-    if not perfect:
-        return None
-    if len(perfect) == 1:
-        # Single candidate — still validate the full table before accepting.
-        group_addr, table_addr = perfect[0]
-        valid_full = _count_valid_layers(proc, table_addr, layer_count)
-        if valid_full >= layer_count * SPHERE_FULL_TABLE_THRESHOLD:
-            return (group_addr, table_addr)
-        return None
-    # Multiple — rank by full-table validation
-    scored: list[tuple[int, int, int]] = []
-    for group_addr, table_addr in perfect:
-        valid_full = _count_valid_layers(proc, table_addr, layer_count)
-        scored.append((valid_full, group_addr, table_addr))
-    scored.sort(reverse=True)
-    best_valid, group_addr, table_addr = scored[0]
-    if best_valid >= layer_count * SPHERE_FULL_TABLE_THRESHOLD:
-        return (group_addr, table_addr)
+def _pick_best_located_count(
+    perfect: dict[int, list[tuple[int, int, int]]],
+    ordered_counts: list[int],
+) -> tuple[int, int, int] | None:
+    for count in ordered_counts:
+        scored = perfect.get(count) or []
+        if not scored:
+            continue
+        valid_full, group_addr, table_addr = max(scored)
+        if valid_full >= count * SPHERE_FULL_TABLE_THRESHOLD:
+            return group_addr, table_addr, count
     return None
 
 
@@ -550,53 +574,46 @@ class FH6Injector(Injector):
             tries = [layer_count] + [c for c in common if c > layer_count]
         else:
             tries = common
-        for count_try in tries:
-            if count_try is None:
-                continue
-            # PRIMARY: fingerprint scan (fast, proven sphere-template method).
-            result = locate_livery_group(self._proc, count_try, progress_cb=progress_cb)
-            if result is None:
-                # Sphere fingerprint missed — the template has likely been
-                # injected on previously. Notify the GUI and try RTTI.
-                if status_cb:
-                    status_cb(
-                        f"Sphere-template scan found no fresh {count_try}-layer group "
-                        f"(template may already be painted). Falling back to RTTI "
-                        f"vtable scan — this can take an extra 2–5 minutes on a "
-                        f"large game while it reads the code section. "
-                        f"DO NOT click anything in FD6 or interact with the app during "
-                        f"this phase — clicking can trigger a 'Not Responding' freeze "
-                        f"that may force-quit the injector before it finishes. The "
-                        f"scan is running in the background and will resume the dialog "
-                        f"once a candidate is located."
-                    )
-                result = self._try_rtti_locate(count_try, progress_cb=progress_cb, status_cb=status_cb)
-            if result is not None:
-                self._group_addr, self._table_addr = result
-                self._layer_count = count_try
-                # Bulk-read the entire layer-pointer table in ONE syscall instead
-                # of count_try individual ReadProcessMemory calls. The previous
-                # per-pointer loop locked the worker thread for 1500-3000 ctypes
-                # calls back-to-back, which Windows happily labelled "Not
-                # Responding" — same outcome, but in a fraction of the time and
-                # without the visible freeze.
-                addrs = _read_layer_pointers(self._proc, self._table_addr, count_try)
-                if status_cb:
-                    status_cb(
-                        f"Located vinyl group with {count_try} layer slots. "
-                        f"Writing shapes now…"
-                    )
-                return VinylGroupHandle(
-                    base_addr=self._group_addr,
-                    layer_count=count_try,
-                    shape_array_addr=self._table_addr,
-                    shape_stride=8,  # pointer stride in layer table
-                    meta={
-                        "group_addr": self._group_addr,
-                        "table_addr": self._table_addr,
-                        "layer_addrs": addrs,
-                    },
+        tries = [count for count in tries if count is not None]
+        primary = locate_livery_group_any(self._proc, tries, progress_cb=progress_cb)
+        if primary is None:
+            if status_cb:
+                status_cb(
+                    "Sphere-template scan found no fresh matching group "
+                    "(template may already be painted). Falling back to RTTI "
+                    "vtable scan - this can take an extra 2-5 minutes on a "
+                    "large game while it reads the code section. "
+                    "DO NOT click anything in FD6 or interact with the app during "
+                    "this phase - clicking can trigger a 'Not Responding' freeze "
+                    "that may force-quit the injector before it finishes. The "
+                    "scan is running in the background and will resume the dialog "
+                    "once a candidate is located."
                 )
+            for count_try in tries:
+                result = self._try_rtti_locate(count_try, progress_cb=progress_cb, status_cb=status_cb)
+                if result is not None:
+                    primary = (result[0], result[1], count_try)
+                    break
+        if primary is not None:
+            self._group_addr, self._table_addr, count_try = primary
+            self._layer_count = count_try
+            addrs = _read_layer_pointers(self._proc, self._table_addr, count_try)
+            if status_cb:
+                status_cb(
+                    f"Located vinyl group with {count_try} layer slots. "
+                    f"Writing shapes now..."
+                )
+            return VinylGroupHandle(
+                base_addr=self._group_addr,
+                layer_count=count_try,
+                shape_array_addr=self._table_addr,
+                shape_stride=8,  # pointer stride in layer table
+                meta={
+                    "group_addr": self._group_addr,
+                    "table_addr": self._table_addr,
+                    "layer_addrs": addrs,
+                },
+            )
         raise RuntimeError(
             "No confident LiveryGroup match (strict 16/16 + 95% full-table validation). "
             "This is intentional — refusing to write to a low-confidence candidate would "
@@ -638,7 +655,7 @@ class FH6Injector(Injector):
             # SAFETY: revalidate every pointer right before writing. If a layer
             # ever fails the 5/5 check (e.g., game freed/moved it, or scan picked
             # a near-miss), skip rather than writing through junk and crashing FH6.
-            if not _is_user_ptr(lptr) or _score_layer(self._proc, lptr) < 5:
+            if not _is_aligned_user_ptr(lptr) or _score_layer(self._proc, lptr) < 5:
                 skipped += 1
                 if progress_cb:
                     progress_cb(written, n)

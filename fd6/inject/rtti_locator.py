@@ -40,6 +40,7 @@ fast-path — never a replacement for the strict validator.
 from __future__ import annotations
 
 import ctypes
+import re
 import struct
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -55,6 +56,10 @@ class _MemorySnapshot:
 
 def _is_user_ptr(val: int) -> bool:
     return 0x000001000000 < val < 0x800000000000
+
+
+def _is_aligned_user_ptr(val: int) -> bool:
+    return _is_user_ptr(val) and val % 8 == 0
 
 
 def _read_u8(proc: ProcessHandle, addr: int) -> int | None:
@@ -192,6 +197,24 @@ def _find_pattern_in_snapshots(
     return matches
 
 
+def _iter_vtable_hits(data: bytes, vtables: list[int]) -> list[int]:
+    if not vtables:
+        return []
+    if len(vtables) == 1:
+        pattern = struct.pack('<Q', vtables[0])
+        offsets: list[int] = []
+        start = 0
+        while True:
+            pos = data.find(pattern, start)
+            if pos < 0:
+                return offsets
+            offsets.append(pos)
+            start = pos + 8
+    alternatives = b'|'.join(re.escape(struct.pack('<Q', vtable)) for vtable in vtables)
+    pattern = re.compile(b'(?=(' + alternatives + b'))')
+    return [match.start() for match in pattern.finditer(data)]
+
+
 def _find_clivery_group_vtables(proc: ProcessHandle, module_base: int,
                                 rtti_class_name: bytes,
                                 progress_cb=None, status_cb=None) -> list[int]:
@@ -309,41 +332,34 @@ def find_livery_group_candidates(
                 progress_cb(ri + 1, total, len(candidates))
             continue
         snapshot = _MemorySnapshot(region.base, data)
-        for vtable in vtables:
-            pat = struct.pack('<Q', vtable)
-            start = 0
-            while True:
-                pos = snapshot.data.find(pat, start)
-                if pos < 0:
-                    break
-                start = pos + 8
-                group_addr = snapshot.base + pos
-                if group_addr in seen_groups:
-                    continue
-                # Read count + table pointer at the profile-defined offsets.
-                count_addr = group_addr + profile.livery_count_offset
-                count = _read_u32_from_snapshot(snapshot, count_addr)
-                if count is None:
-                    count = _read_u32(proc, count_addr)
-                if count is None:
-                    continue
-                count_u16 = count & 0xFFFF
-                if count_u16 != layer_count:
-                    continue
-                table_ptr_addr = group_addr + profile.layer_table_offset
-                table_addr = _read_u64_from_snapshot(snapshot, table_ptr_addr)
-                if table_addr is None:
-                    table_addr = _read_u64(proc, table_ptr_addr)
-                if not table_addr or not _is_user_ptr(table_addr):
-                    continue
-                candidates.append((group_addr, table_addr))
-                seen_groups.add(group_addr)
-                # Early-exit hook — if the caller validates this candidate as a
-                # confident match, stop scanning the rest of memory.
-                if accept_cb is not None and accept_cb(group_addr, table_addr):
-                    if progress_cb:
-                        progress_cb(ri + 1, total, len(candidates))
-                    return [(group_addr, table_addr)]
+        for pos in _iter_vtable_hits(snapshot.data, vtables):
+            group_addr = snapshot.base + pos
+            if group_addr in seen_groups or group_addr % 8 != 0:
+                continue
+            # Read count + table pointer at the profile-defined offsets.
+            count_addr = group_addr + profile.livery_count_offset
+            count = _read_u32_from_snapshot(snapshot, count_addr)
+            if count is None:
+                count = _read_u32(proc, count_addr)
+            if count is None:
+                continue
+            count_u16 = count & 0xFFFF
+            if count_u16 != layer_count:
+                continue
+            table_ptr_addr = group_addr + profile.layer_table_offset
+            table_addr = _read_u64_from_snapshot(snapshot, table_ptr_addr)
+            if table_addr is None:
+                table_addr = _read_u64(proc, table_ptr_addr)
+            if not table_addr or not _is_aligned_user_ptr(table_addr):
+                continue
+            candidates.append((group_addr, table_addr))
+            seen_groups.add(group_addr)
+            # Early-exit hook — if the caller validates this candidate as a
+            # confident match, stop scanning the rest of memory.
+            if accept_cb is not None and accept_cb(group_addr, table_addr):
+                if progress_cb:
+                    progress_cb(ri + 1, total, len(candidates))
+                return [(group_addr, table_addr)]
         if progress_cb:
             progress_cb(ri + 1, total, len(candidates))
     return candidates
