@@ -32,6 +32,7 @@ from __future__ import annotations
 import ctypes
 import json
 import struct
+from collections.abc import Iterator
 from ctypes import wintypes
 from pathlib import Path
 
@@ -86,6 +87,9 @@ SHAPE_ID_OTHER = 101
 # templates whose 5-10% of layers are partially in a transitional state.
 SPHERE_FULL_TABLE_THRESHOLD = 0.85
 MIN_LIVERY_GROUP_REGION_SIZE = TABLE_OFF + 8
+LIVERY_SCAN_BLOCK_SIZE = 8 * 1024 * 1024
+LIVERY_DEFERRED_REGION_SIZE = 64 * 1024 * 1024
+_LIVERY_GROUP_CACHE: dict[tuple[int, str], tuple[int, int, int]] = {}
 
 
 def patterns_are_populated() -> bool:
@@ -169,7 +173,29 @@ def _livery_heap_regions(regions: list[MemoryRegion]) -> list[MemoryRegion]:
         r for r in regions
         if r.is_private and r.readable and r.writable and r.size >= MIN_LIVERY_GROUP_REGION_SIZE
     )
-    return sorted(candidates, key=lambda r: r.size, reverse=True)
+    return sorted(candidates, key=lambda r: (r.size > LIVERY_DEFERRED_REGION_SIZE, r.size))
+
+
+def _iter_region_blocks(
+    proc: ProcessHandle,
+    region: MemoryRegion,
+    block_size: int | None = None,
+) -> Iterator[tuple[int, bytes]]:
+    block_size = LIVERY_SCAN_BLOCK_SIZE if block_size is None else block_size
+    if block_size <= 0 or region.size <= block_size:
+        data = proc.try_read(region.base, region.size)
+        if data is not None:
+            yield region.base, data
+        return
+
+    offset = 0
+    while offset < region.size:
+        read_size = min(block_size, region.size - offset)
+        block_base = region.base + offset
+        data = proc.try_read(block_base, read_size)
+        if data is not None:
+            yield block_base, data
+        offset += read_size
 
 
 def _iter_layer_count_hits(data: bytes, region_base: int, layer_counts: list[int]) -> list[tuple[int, int]]:
@@ -371,48 +397,45 @@ def locate_livery_group_any(
     candidates = 0
     perfect: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
     for i, r in enumerate(regions):
-        data = proc.try_read(r.base, r.size)
-        if data is None:
-            if progress_cb: progress_cb(i + 1, total, candidates)
-            continue
-        for pos, found_count in _iter_layer_count_hits(data, r.base, ordered_counts):
-            candidates += 1
-            if candidates > max_candidates:
-                if progress_cb: progress_cb(i + 1, total, candidates)
-                return _pick_best_located_count(perfect, ordered_counts)
-            count_addr = r.base + pos
-            group_addr = count_addr - COUNT_OFF
-            if group_addr < r.base:
-                continue
-            if group_addr % 8 != 0:
-                continue
-            table_addr = _read_u64_from_region(data, r.base, group_addr + TABLE_OFF)
-            if table_addr is None:
-                table_addr = _read_u64(proc, group_addr + TABLE_OFF)
-            if not _is_aligned_user_ptr(table_addr):
-                continue
-            # STRICT: require ALL 16 sampled layers to score 5/5.
-            ok = True
-            sample_n = min(found_count, 16)
-            for lptr in _read_layer_pointers(proc, table_addr, sample_n):
-                if _score_layer(proc, lptr) < 5:
-                    ok = False
-                    break
-            if ok:
-                # First candidate that passes the strict 16/16 gate AND the full
-                # 95% table coverage check is the winner — we return early
-                # instead of scanning the rest of memory. Saves significant time
-                # when the open template is found in the first few regions.
-                # The risk (multiple fresh templates in memory simultaneously,
-                # picking a non-active one) is unchanged from the prior behavior,
-                # which already used "first by sort order" as the tiebreaker.
-                valid_full = _count_valid_layers(proc, table_addr, found_count)
-                if valid_full >= found_count * SPHERE_FULL_TABLE_THRESHOLD:
-                    if progress_cb:
-                        progress_cb(i + 1, total, sum(len(items) for items in perfect.values()) + 1)
-                    if found_count == ordered_counts[0]:
-                        return (group_addr, table_addr, found_count)
-                    perfect[found_count].append((valid_full, group_addr, table_addr))
+        for block_base, data in _iter_region_blocks(proc, r):
+            for pos, found_count in _iter_layer_count_hits(data, block_base, ordered_counts):
+                candidates += 1
+                if candidates > max_candidates:
+                    if progress_cb: progress_cb(i + 1, total, candidates)
+                    return _pick_best_located_count(perfect, ordered_counts)
+                count_addr = block_base + pos
+                group_addr = count_addr - COUNT_OFF
+                if group_addr < r.base:
+                    continue
+                if group_addr % 8 != 0:
+                    continue
+                table_addr = _read_u64_from_region(data, block_base, group_addr + TABLE_OFF)
+                if table_addr is None:
+                    table_addr = _read_u64(proc, group_addr + TABLE_OFF)
+                if not _is_aligned_user_ptr(table_addr):
+                    continue
+                # STRICT: require ALL 16 sampled layers to score 5/5.
+                ok = True
+                sample_n = min(found_count, 16)
+                for lptr in _read_layer_pointers(proc, table_addr, sample_n):
+                    if _score_layer(proc, lptr) < 5:
+                        ok = False
+                        break
+                if ok:
+                    # First candidate that passes the strict 16/16 gate AND the full
+                    # 95% table coverage check is the winner — we return early
+                    # instead of scanning the rest of memory. Saves significant time
+                    # when the open template is found in the first few regions.
+                    # The risk (multiple fresh templates in memory simultaneously,
+                    # picking a non-active one) is unchanged from the prior behavior,
+                    # which already used "first by sort order" as the tiebreaker.
+                    valid_full = _count_valid_layers(proc, table_addr, found_count)
+                    if valid_full >= found_count * SPHERE_FULL_TABLE_THRESHOLD:
+                        if progress_cb:
+                            progress_cb(i + 1, total, sum(len(items) for items in perfect.values()) + 1)
+                        if found_count == ordered_counts[0]:
+                            return (group_addr, table_addr, found_count)
+                        perfect[found_count].append((valid_full, group_addr, table_addr))
         if progress_cb: progress_cb(i + 1, total, sum(len(items) for items in perfect.values()))
     return _pick_best_located_count(perfect, ordered_counts)
 
@@ -438,6 +461,32 @@ def _count_valid_layers(proc: ProcessHandle, table_addr: int, layer_count: int) 
         if _score_layer(proc, lptr) >= 5:
             valid += 1
     return valid
+
+
+def _group_cache_key(pid: int, profile: GameProfile) -> tuple[int, str]:
+    return pid, getattr(profile, "key", getattr(profile, "label", "default"))
+
+
+def _validate_cached_group(
+    proc: ProcessHandle,
+    group_addr: int,
+    table_addr: int,
+    layer_count: int,
+) -> bool:
+    count_bytes = proc.try_read(group_addr + COUNT_OFF, 2)
+    if not count_bytes or len(count_bytes) != 2:
+        return False
+    if struct.unpack('<H', count_bytes)[0] != layer_count:
+        return False
+    current_table = _read_u64(proc, group_addr + TABLE_OFF)
+    if current_table != table_addr or not _is_aligned_user_ptr(current_table):
+        return False
+    sample_n = min(layer_count, 16)
+    for lptr in _read_layer_pointers(proc, table_addr, sample_n):
+        if not _loose_validate_layer(proc, lptr):
+            return False
+    valid_full = _count_loose_valid_layers(proc, table_addr, layer_count)
+    return valid_full >= layer_count * 0.95
 
 
 def _pack_color(shape_dict: dict) -> bytes:
@@ -488,6 +537,22 @@ class FH6Injector(Injector):
         if self._proc:
             self._proc.close()
             self._proc = None
+
+    def _try_cached_livery_group(self, layer_counts: list[int]) -> tuple[int, int, int] | None:
+        if self._proc is None or self.pid is None:
+            return None
+        if not layer_counts:
+            return None
+        cached = _LIVERY_GROUP_CACHE.get(_group_cache_key(self.pid, self.profile))
+        if cached is None:
+            return None
+        group_addr, table_addr, cached_count = cached
+        if cached_count != layer_counts[0]:
+            return None
+        if _validate_cached_group(self._proc, group_addr, table_addr, cached_count):
+            return cached
+        _LIVERY_GROUP_CACHE.pop(_group_cache_key(self.pid, self.profile), None)
+        return None
 
     def _try_rtti_locate(self, count_try: int, progress_cb=None, status_cb=None) -> tuple[int, int] | None:
         """RTTI fallback. Returns (group, table) or None on miss.
@@ -604,7 +669,9 @@ class FH6Injector(Injector):
         else:
             tries = common
         tries = [count for count in tries if count is not None]
-        primary = locate_livery_group_any(self._proc, tries, progress_cb=progress_cb)
+        primary = self._try_cached_livery_group(tries)
+        if primary is None:
+            primary = locate_livery_group_any(self._proc, tries, progress_cb=progress_cb)
         if primary is None:
             if status_cb:
                 status_cb(
@@ -622,6 +689,8 @@ class FH6Injector(Injector):
         if primary is not None:
             self._group_addr, self._table_addr, count_try = primary
             self._layer_count = count_try
+            if self.pid is not None:
+                _LIVERY_GROUP_CACHE[_group_cache_key(self.pid, self.profile)] = primary
             addrs = _read_layer_pointers(self._proc, self._table_addr, count_try)
             if status_cb:
                 status_cb(

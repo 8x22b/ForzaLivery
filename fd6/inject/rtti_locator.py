@@ -42,6 +42,7 @@ from __future__ import annotations
 import ctypes
 import re
 import struct
+from collections.abc import Iterator
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -52,6 +53,10 @@ from fd6.inject.win_process import ProcessHandle
 class _MemorySnapshot:
     base: int
     data: bytes
+
+
+RTTI_SCAN_BLOCK_SIZE = 8 * 1024 * 1024
+RTTI_DEFERRED_REGION_SIZE = 64 * 1024 * 1024
 
 
 def _is_user_ptr(val: int) -> bool:
@@ -110,6 +115,36 @@ def _read_u64_from_snapshot(snapshot: _MemorySnapshot, addr: int) -> int | None:
     if offset < 0 or offset + 8 > len(snapshot.data):
         return None
     return struct.unpack_from('<Q', snapshot.data, offset)[0]
+
+
+def _private_heap_regions(proc: ProcessHandle):
+    regions = [
+        region for region in proc.enumerate_regions()
+        if region.is_private and region.readable and region.writable
+    ]
+    return sorted(regions, key=lambda region: (region.size > RTTI_DEFERRED_REGION_SIZE, region.size))
+
+
+def _iter_region_snapshots(
+    proc: ProcessHandle,
+    region,
+    block_size: int | None = None,
+) -> Iterator[_MemorySnapshot]:
+    block_size = RTTI_SCAN_BLOCK_SIZE if block_size is None else block_size
+    if block_size <= 0 or region.size <= block_size:
+        data = proc.try_read(region.base, region.size)
+        if data is not None:
+            yield _MemorySnapshot(region.base, data)
+        return
+
+    offset = 0
+    while offset < region.size:
+        read_size = min(block_size, region.size - offset)
+        block_base = region.base + offset
+        data = proc.try_read(block_base, read_size)
+        if data is not None:
+            yield _MemorySnapshot(block_base, data)
+        offset += read_size
 
 
 def _get_main_module_base(pid: int) -> int | None:
@@ -337,47 +372,38 @@ def find_livery_group_candidates_any(
             f"Scanning game heap once for {len(ordered_counts)} accepted layer count(s)..."
         )
 
-    private_regions = [
-        region for region in proc.enumerate_regions()
-        if region.is_private and region.readable and region.writable
-    ]
-    private_regions.sort(key=lambda region: region.size, reverse=True)
+    private_regions = _private_heap_regions(proc)
 
     candidates: list[tuple[int, int, int]] = []
     seen_groups: set[int] = set()
     total = len(private_regions)
     for ri, region in enumerate(private_regions):
-        data = proc.try_read(region.base, region.size)
-        if data is None:
-            if progress_cb:
-                progress_cb(ri + 1, total, len(candidates))
-            continue
-        snapshot = _MemorySnapshot(region.base, data)
-        for pos in _iter_vtable_hits(snapshot.data, vtables):
-            group_addr = snapshot.base + pos
-            if group_addr in seen_groups or group_addr % 8 != 0:
-                continue
-            count_addr = group_addr + profile.livery_count_offset
-            count = _read_u32_from_snapshot(snapshot, count_addr)
-            if count is None:
-                count = _read_u32(proc, count_addr)
-            if count is None:
-                continue
-            count_u16 = count & 0xFFFF
-            if count_u16 not in wanted_counts:
-                continue
-            table_ptr_addr = group_addr + profile.layer_table_offset
-            table_addr = _read_u64_from_snapshot(snapshot, table_ptr_addr)
-            if table_addr is None:
-                table_addr = _read_u64(proc, table_ptr_addr)
-            if not table_addr or not _is_aligned_user_ptr(table_addr):
-                continue
-            candidates.append((group_addr, table_addr, count_u16))
-            seen_groups.add(group_addr)
-            if accept_cb is not None and accept_cb(group_addr, table_addr, count_u16):
-                if progress_cb:
-                    progress_cb(ri + 1, total, len(candidates))
-                return [(group_addr, table_addr, count_u16)]
+        for snapshot in _iter_region_snapshots(proc, region):
+            for pos in _iter_vtable_hits(snapshot.data, vtables):
+                group_addr = snapshot.base + pos
+                if group_addr in seen_groups or group_addr % 8 != 0:
+                    continue
+                count_addr = group_addr + profile.livery_count_offset
+                count = _read_u32_from_snapshot(snapshot, count_addr)
+                if count is None:
+                    count = _read_u32(proc, count_addr)
+                if count is None:
+                    continue
+                count_u16 = count & 0xFFFF
+                if count_u16 not in wanted_counts:
+                    continue
+                table_ptr_addr = group_addr + profile.layer_table_offset
+                table_addr = _read_u64_from_snapshot(snapshot, table_ptr_addr)
+                if table_addr is None:
+                    table_addr = _read_u64(proc, table_ptr_addr)
+                if not table_addr or not _is_aligned_user_ptr(table_addr):
+                    continue
+                candidates.append((group_addr, table_addr, count_u16))
+                seen_groups.add(group_addr)
+                if accept_cb is not None and accept_cb(group_addr, table_addr, count_u16):
+                    if progress_cb:
+                        progress_cb(ri + 1, total, len(candidates))
+                    return [(group_addr, table_addr, count_u16)]
         if progress_cb:
             progress_cb(ri + 1, total, len(candidates))
     return candidates

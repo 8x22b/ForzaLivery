@@ -15,8 +15,11 @@ from fd6.inject.fh6_injector import (
     LAYER_SHAPE_ID_OFF,
     TABLE_OFF,
     FH6Injector,
+    _LIVERY_GROUP_CACHE,
     _count_valid_layers,
     _iter_layer_count_hits,
+    _iter_region_blocks,
+    _livery_heap_regions,
     _score_layer,
     _is_aligned_user_ptr,
     locate_livery_group,
@@ -234,6 +237,62 @@ def test_locate_livery_group_ignores_mapped_regions() -> None:
     assert proc.reads == []
 
 
+def test_livery_heap_regions_defer_huge_regions() -> None:
+    small = _region(0x3700_0000, b'\x00' * 0x400)
+    medium = _region(0x3800_0000, b'\x00' * 0x800)
+    huge = MemoryRegion(
+        base=0x3900_0000,
+        size=128 * 1024 * 1024,
+        protect=PAGE_READWRITE,
+        type=MEM_PRIVATE,
+    )
+
+    assert [r.base for r in _livery_heap_regions([huge, medium, small])] == [
+        small.base,
+        medium.base,
+        huge.base,
+    ]
+
+
+def test_iter_region_blocks_chunks_large_regions(monkeypatch) -> None:
+    block_size = 0x100
+    region_size = block_size * 3
+    base = 0x3A00_0000
+    data = bytes([i % 256 for i in range(region_size)])
+    proc = FakeProcess([_region(base, data)], {base: data})
+    region = MemoryRegion(base=base, size=region_size, protect=PAGE_READWRITE, type=MEM_PRIVATE)
+
+    blocks = list(_iter_region_blocks(proc, region, block_size=block_size))
+
+    assert [addr for addr, _data in blocks] == [base, base + block_size, base + block_size * 2]
+    assert [len(block) for _addr, block in blocks] == [block_size, block_size, block_size]
+    assert (base, region_size) not in proc.reads
+
+
+def test_locate_livery_group_reads_large_region_in_blocks(monkeypatch) -> None:
+    layer_count = 4
+    block_size = 0x100
+    heap_base = 0x3B00_0000
+    group_addr = heap_base + 0x40
+    table_addr = 0x3C00_0000
+    layer_addrs = [0x3D00_0000 + i * 0x1000 for i in range(layer_count)]
+
+    heap = bytearray(block_size * 3)
+    struct.pack_into('<H', heap, group_addr - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, group_addr - heap_base + TABLE_OFF, table_addr)
+    memory = {
+        heap_base: bytes(heap),
+        table_addr: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    proc = FakeProcess([_region(heap_base, bytes(heap))], memory)
+    monkeypatch.setattr("fd6.inject.fh6_injector.LIVERY_SCAN_BLOCK_SIZE", block_size)
+
+    assert locate_livery_group(proc, layer_count) == (group_addr, table_addr)
+    assert (heap_base, len(heap)) not in proc.reads
+    assert (heap_base, block_size) in proc.reads
+
+
 def test_locate_livery_group_any_scans_region_once_for_multiple_counts() -> None:
     layer_count = 8
     heap_base = 0x3700_0000
@@ -357,6 +416,34 @@ def test_rtti_heap_scan_uses_one_pass_for_multiple_vtables(monkeypatch) -> None:
     assert proc.reads == [(heap_base, len(heap))]
 
 
+def test_rtti_heap_scan_reads_large_region_in_blocks(monkeypatch) -> None:
+    layer_count = 4
+    block_size = 0x100
+    heap_base = 0x4250_0000
+    group_addr = heap_base + 0x80
+    table_addr = 0x4350_0000
+    vtable = 0x1400_0708
+    heap = bytearray(block_size * 3)
+    struct.pack_into('<Q', heap, group_addr - heap_base, vtable)
+    struct.pack_into('<H', heap, group_addr - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, group_addr - heap_base + TABLE_OFF, table_addr)
+    proc = FakeProcess([_region(heap_base, bytes(heap))], {heap_base: bytes(heap)})
+    profile = SimpleNamespace(
+        rtti_class_name=b'.?AVCLiveryGroup@@',
+        livery_count_offset=COUNT_OFF,
+        layer_table_offset=TABLE_OFF,
+    )
+    monkeypatch.setattr(rtti_locator, '_get_main_module_base', lambda _pid: 0x1400_0000)
+    monkeypatch.setattr(rtti_locator, '_find_clivery_group_vtables', lambda *args, **kwargs: [vtable])
+    monkeypatch.setattr(rtti_locator, 'RTTI_SCAN_BLOCK_SIZE', block_size)
+
+    assert rtti_locator.find_livery_group_candidates(proc, 1234, profile, layer_count) == [
+        (group_addr, table_addr)
+    ]
+    assert (heap_base, len(heap)) not in proc.reads
+    assert (heap_base, block_size) in proc.reads
+
+
 def test_rtti_heap_scan_matches_multiple_counts_in_one_pass(monkeypatch) -> None:
     preferred_count = 4
     fallback_count = 8
@@ -437,3 +524,67 @@ def test_injector_rtti_fallback_scans_all_counts_once_and_preserves_priority(mon
     )
     assert len(calls) == 1
     assert calls[0][3] == [preferred_count, fallback_count]
+
+
+def test_injector_reuses_valid_cached_group_before_scanning(monkeypatch) -> None:
+    layer_count = 4
+    pid = 1234
+    profile = SimpleNamespace(key="fh6")
+    group_addr = 0x4D00_0000
+    table_addr = 0x4E00_0000
+    layer_addrs = [0x4F00_0000 + i * 0x1000 for i in range(layer_count)]
+    group = bytearray(0x100)
+    struct.pack_into('<H', group, COUNT_OFF, layer_count)
+    struct.pack_into('<Q', group, TABLE_OFF, table_addr)
+    memory = {
+        group_addr: bytes(group),
+        table_addr: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    proc = FakeProcess([], memory)
+    injector = FH6Injector(pid=pid, profile=profile)
+    injector._proc = proc
+    _LIVERY_GROUP_CACHE.clear()
+    _LIVERY_GROUP_CACHE[(pid, profile.key)] = (group_addr, table_addr, layer_count)
+    monkeypatch.setattr(
+        "fd6.inject.fh6_injector.locate_livery_group_any",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("scan should not run")),
+    )
+
+    handle = injector.find_active_vinyl_group(layer_count=layer_count)
+
+    assert handle.base_addr == group_addr
+    assert handle.shape_array_addr == table_addr
+    assert handle.layer_count == layer_count
+    assert (group_addr + COUNT_OFF, 2) in proc.reads
+    _LIVERY_GROUP_CACHE.clear()
+
+
+def test_injector_ignores_cache_when_preferred_count_differs(monkeypatch) -> None:
+    preferred_count = 4
+    cached_count = 8
+    pid = 1234
+    profile = SimpleNamespace(key="fh6")
+    fresh_group = 0x5100_0000
+    fresh_table = 0x5200_0000
+    layer_addrs = [0x5300_0000 + i * 0x1000 for i in range(preferred_count)]
+    memory = {
+        fresh_table: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    proc = FakeProcess([], memory)
+    injector = FH6Injector(pid=pid, profile=profile)
+    injector._proc = proc
+    _LIVERY_GROUP_CACHE.clear()
+    _LIVERY_GROUP_CACHE[(pid, profile.key)] = (0x5400_0000, 0x5500_0000, cached_count)
+    monkeypatch.setattr(
+        "fd6.inject.fh6_injector.locate_livery_group_any",
+        lambda *args, **kwargs: (fresh_group, fresh_table, preferred_count),
+    )
+
+    handle = injector.find_active_vinyl_group(layer_count=preferred_count)
+
+    assert handle.base_addr == fresh_group
+    assert handle.shape_array_addr == fresh_table
+    assert handle.layer_count == preferred_count
+    _LIVERY_GROUP_CACHE.clear()
