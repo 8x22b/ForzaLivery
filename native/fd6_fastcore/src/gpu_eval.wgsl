@@ -24,17 +24,18 @@ struct EvalParams {
 const FIXED_ALPHA: u32 = 128u;
 const OVERLAP_NUMERATOR: u32 = 995u;
 const OVERLAP_DENOMINATOR: u32 = 1000u;
-const DEG_TO_RAD: f32 = 0.017453292519943295;
-const WORKGROUP_SIZE: u32 = 64u;
+const WORKGROUP_SIZE: u32 = 128u;
 
-var<workgroup> partial_rsum: array<f32, 64>;
-var<workgroup> partial_gsum: array<f32, 64>;
-var<workgroup> partial_bsum: array<f32, 64>;
-var<workgroup> partial_improvement: array<f32, 64>;
-var<workgroup> partial_body_count: array<u32, 64>;
-var<workgroup> partial_effective_count: array<u32, 64>;
+var<workgroup> partial_rsum: array<f32, 128>;
+var<workgroup> partial_gsum: array<f32, 128>;
+var<workgroup> partial_bsum: array<f32, 128>;
+var<workgroup> partial_old_error: array<f32, 128>;
+var<workgroup> partial_improvement: array<f32, 128>;
+var<workgroup> partial_body_count: array<u32, 128>;
+var<workgroup> partial_effective_count: array<u32, 128>;
 var<workgroup> shared_color: vec4<u32>;
 var<workgroup> shared_counts: vec4<u32>;
+var<workgroup> shared_old_error: f32;
 
 fn unpack_r(pixel: u32) -> u32 {
   return pixel & 255u;
@@ -67,27 +68,25 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
     case 0u: {
       let dx = x - shape.params0.x;
       let dy = y - shape.params0.y;
-      let radius = max(shape.params0.z, 0.000001);
-      return dx * dx + dy * dy <= radius * radius;
+      return dx * dx + dy * dy <= shape.params1.x;
     }
     case 1u: {
       let dx = x - shape.params0.x;
       let dy = y - shape.params0.y;
-      let rx = max(shape.params0.z, 0.000001);
-      let ry = max(shape.params0.w, 0.000001);
-      return (dx / rx) * (dx / rx) + (dy / ry) * (dy / ry) <= 1.0;
+      let xr = dx * shape.params1.x;
+      let yr = dy * shape.params1.y;
+      return xr * xr + yr * yr <= 1.0;
     }
     case 2u: {
       let dx = x - shape.params0.x;
       let dy = y - shape.params0.y;
-      let angle = shape.params1.x * DEG_TO_RAD;
-      let cos_a = cos(angle);
-      let sin_a = sin(angle);
+      let cos_a = shape.params1.x;
+      let sin_a = shape.params1.y;
       let xr = cos_a * dx + sin_a * dy;
       let yr = -sin_a * dx + cos_a * dy;
-      let rx = max(shape.params0.z, 0.000001);
-      let ry = max(shape.params0.w, 0.000001);
-      return (xr / rx) * (xr / rx) + (yr / ry) * (yr / ry) <= 1.0;
+      let nx = xr * shape.params1.z;
+      let ny = yr * shape.params1.w;
+      return nx * nx + ny * ny <= 1.0;
     }
     case 3u: {
       return true;
@@ -95,9 +94,8 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
     case 4u: {
       let dx = x - shape.params0.x;
       let dy = y - shape.params0.y;
-      let angle = shape.params1.x * DEG_TO_RAD;
-      let cos_a = cos(angle);
-      let sin_a = sin(angle);
+      let cos_a = shape.params1.x;
+      let sin_a = shape.params1.y;
       let xr = cos_a * dx + sin_a * dy;
       let yr = -sin_a * dx + cos_a * dy;
       return abs(xr) <= shape.params0.z && abs(yr) <= shape.params0.w;
@@ -124,7 +122,7 @@ fn invalid_result() -> CandidateOutput {
   return CandidateOutput(vec4<f32>(-1000000000.0, 0.0, 0.0, 0.0), vec4<u32>(0u), vec4<u32>(0u));
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(128)
 fn main(
   @builtin(workgroup_id) workgroup_id: vec3<u32>,
   @builtin(local_invocation_id) local_id: vec3<u32>,
@@ -142,6 +140,7 @@ fn main(
   var rsum = 0.0;
   var gsum = 0.0;
   var bsum = 0.0;
+  var old_error = 0.0;
   var body_count = 0u;
   var effective_count = 0u;
   let has_alpha = params.dims.w == 1u;
@@ -161,15 +160,26 @@ fn main(
       continue;
     }
     let current_px = canvas_pixels[offset];
-    rsum = rsum + (f32(unpack_r(target_px)) - inv_alpha * f32(unpack_r(current_px))) / alpha_f;
-    gsum = gsum + (f32(unpack_g(target_px)) - inv_alpha * f32(unpack_g(current_px))) / alpha_f;
-    bsum = bsum + (f32(unpack_b(target_px)) - inv_alpha * f32(unpack_b(current_px))) / alpha_f;
+    let tr = f32(unpack_r(target_px));
+    let tg = f32(unpack_g(target_px));
+    let tb = f32(unpack_b(target_px));
+    let cr = f32(unpack_r(current_px));
+    let cg = f32(unpack_g(current_px));
+    let cb = f32(unpack_b(current_px));
+    old_error = old_error
+      + (tr - cr) * (tr - cr)
+      + (tg - cg) * (tg - cg)
+      + (tb - cb) * (tb - cb);
+    rsum = rsum + (tr - inv_alpha * cr) / alpha_f;
+    gsum = gsum + (tg - inv_alpha * cg) / alpha_f;
+    bsum = bsum + (tb - inv_alpha * cb) / alpha_f;
     effective_count = effective_count + 1u;
   }
 
   partial_rsum[lane] = rsum;
   partial_gsum[lane] = gsum;
   partial_bsum[lane] = bsum;
+  partial_old_error[lane] = old_error;
   partial_body_count[lane] = body_count;
   partial_effective_count[lane] = effective_count;
   workgroupBarrier();
@@ -183,6 +193,7 @@ fn main(
       partial_rsum[lane] = partial_rsum[lane] + partial_rsum[lane + stride];
       partial_gsum[lane] = partial_gsum[lane] + partial_gsum[lane + stride];
       partial_bsum[lane] = partial_bsum[lane] + partial_bsum[lane + stride];
+      partial_old_error[lane] = partial_old_error[lane] + partial_old_error[lane + stride];
       partial_body_count[lane] = partial_body_count[lane] + partial_body_count[lane + stride];
       partial_effective_count[lane] = partial_effective_count[lane] + partial_effective_count[lane + stride];
     }
@@ -200,6 +211,7 @@ fn main(
     ) {
       shared_color = vec4<u32>(0u);
       shared_counts = vec4<u32>(0u);
+      shared_old_error = 0.0;
       results[candidate_index] = invalid_result();
     } else {
       let count_f = f32(total_effective);
@@ -210,6 +222,7 @@ fn main(
         FIXED_ALPHA,
       );
       shared_counts = vec4<u32>(total_effective, total_body, 1u, 0u);
+      shared_old_error = partial_old_error[0];
     }
   }
   workgroupBarrier();
@@ -220,7 +233,7 @@ fn main(
   let sg = shared_color.y;
   let sb = shared_color.z;
 
-  var improvement = 0.0;
+  var new_error = 0.0;
   for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
     let x = shape.bbox.x + (pixel % bbox_width);
     let y = shape.bbox.y + (pixel / bbox_width);
@@ -242,14 +255,13 @@ fn main(
     let nr = f32(blend_channel(cr, sr));
     let ng = f32(blend_channel(cg, sg));
     let nb = f32(blend_channel(cb, sb));
-    let old_sq = (tr - f32(cr)) * (tr - f32(cr))
-      + (tg - f32(cg)) * (tg - f32(cg))
-      + (tb - f32(cb)) * (tb - f32(cb));
-    let new_sq = (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
-    improvement = improvement + (old_sq - new_sq);
+    new_error = new_error
+      + (tr - nr) * (tr - nr)
+      + (tg - ng) * (tg - ng)
+      + (tb - nb) * (tb - nb);
   }
 
-  partial_improvement[lane] = improvement;
+  partial_improvement[lane] = new_error;
   workgroupBarrier();
 
   stride = WORKGROUP_SIZE / 2u;
@@ -266,7 +278,7 @@ fn main(
 
   if (lane == 0u) {
     results[candidate_index] = CandidateOutput(
-      vec4<f32>(partial_improvement[0], 0.0, 0.0, 0.0),
+      vec4<f32>(shared_old_error - partial_improvement[0], 0.0, 0.0, 0.0),
       shared_color,
       shared_counts,
     );

@@ -1,9 +1,10 @@
-use std::sync::mpsc;
-use bytemuck::{cast_slice, bytes_of, Pod, Zeroable};
-use wgpu::util::DeviceExt;
 use crate::engine_math::{pack_rgb, pack_rgb_pixels};
 use crate::types::{ScoredCandidate, ShapeRecord};
+use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
+use std::sync::mpsc;
+use wgpu::util::DeviceExt;
 const FIXED_ALPHA: u8 = 128;
+const MIN_SHAPE_DIM: f32 = 0.000001;
 pub enum SearchBackend {
     Cpu,
     GpuPrototype(GpuBatchScorer),
@@ -177,13 +178,20 @@ impl GpuBatchScorer {
             &self.params_buffer,
             0,
             bytes_of(&EvalParams {
-                dims: [self.width as u32, self.height as u32, gpu_candidates.len() as u32, self.alpha_present],
+                dims: [
+                    self.width as u32,
+                    self.height as u32,
+                    gpu_candidates.len() as u32,
+                    self.alpha_present,
+                ],
             }),
         );
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("fd6_gpu_encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fd6_gpu_encoder"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("fd6_gpu_pass"),
@@ -193,7 +201,13 @@ impl GpuBatchScorer {
             pass.set_bind_group(0, &buffers.bind_group, &[]);
             pass.dispatch_workgroups(gpu_candidates.len() as u32, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&buffers.output_buffer, 0, &buffers.readback_buffer, 0, output_size);
+        encoder.copy_buffer_to_buffer(
+            &buffers.output_buffer,
+            0,
+            &buffers.readback_buffer,
+            0,
+            output_size,
+        );
         self.queue.submit(Some(encoder.finish()));
 
         let slice = buffers.readback_buffer.slice(..output_size);
@@ -321,43 +335,113 @@ impl GpuCandidate {
         match shape {
             ShapeRecord::Circle { x, y, r } => Self {
                 params0: [*x as f32, *y as f32, *r as f32, 0.0],
-                params1: [0.0; 4],
-                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                params1: [(*r as f32).max(MIN_SHAPE_DIM).powi(2), 0.0, 0.0, 0.0],
+                bbox: [
+                    bbox.x0 as u32,
+                    bbox.y0 as u32,
+                    bbox.x1 as u32,
+                    bbox.y1 as u32,
+                ],
                 meta: [0, 0, 0, 0],
             },
             ShapeRecord::Ellipse { x, y, rx, ry } => Self {
                 params0: [*x as f32, *y as f32, *rx as f32, *ry as f32],
-                params1: [0.0; 4],
-                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                params1: [
+                    inv_shape_dim(*rx as f32),
+                    inv_shape_dim(*ry as f32),
+                    0.0,
+                    0.0,
+                ],
+                bbox: [
+                    bbox.x0 as u32,
+                    bbox.y0 as u32,
+                    bbox.x1 as u32,
+                    bbox.y1 as u32,
+                ],
                 meta: [1, 0, 0, 0],
             },
-            ShapeRecord::RotatedEllipse { x, y, rx, ry, angle } => Self {
-                params0: [*x as f32, *y as f32, *rx as f32, *ry as f32],
-                params1: [*angle as f32, 0.0, 0.0, 0.0],
-                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
-                meta: [2, 0, 0, 0],
-            },
+            ShapeRecord::RotatedEllipse {
+                x,
+                y,
+                rx,
+                ry,
+                angle,
+            } => {
+                let (sin_a, cos_a) = (*angle as f32).to_radians().sin_cos();
+                Self {
+                    params0: [*x as f32, *y as f32, *rx as f32, *ry as f32],
+                    params1: [
+                        cos_a,
+                        sin_a,
+                        inv_shape_dim(*rx as f32),
+                        inv_shape_dim(*ry as f32),
+                    ],
+                    bbox: [
+                        bbox.x0 as u32,
+                        bbox.y0 as u32,
+                        bbox.x1 as u32,
+                        bbox.y1 as u32,
+                    ],
+                    meta: [2, 0, 0, 0],
+                }
+            }
             ShapeRecord::Rectangle { x, y, hw, hh } => Self {
                 params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
                 params1: [0.0; 4],
-                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                bbox: [
+                    bbox.x0 as u32,
+                    bbox.y0 as u32,
+                    bbox.x1 as u32,
+                    bbox.y1 as u32,
+                ],
                 meta: [3, 0, 0, 0],
             },
-            ShapeRecord::RotatedRectangle { x, y, hw, hh, angle } => Self {
-                params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
-                params1: [*angle as f32, 0.0, 0.0, 0.0],
-                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
-                meta: [4, 0, 0, 0],
-            },
-            ShapeRecord::Triangle { x1, y1, x2, y2, x3, y3 } => Self {
+            ShapeRecord::RotatedRectangle {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => {
+                let (sin_a, cos_a) = (*angle as f32).to_radians().sin_cos();
+                Self {
+                    params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
+                    params1: [cos_a, sin_a, 0.0, 0.0],
+                    bbox: [
+                        bbox.x0 as u32,
+                        bbox.y0 as u32,
+                        bbox.x1 as u32,
+                        bbox.y1 as u32,
+                    ],
+                    meta: [4, 0, 0, 0],
+                }
+            }
+            ShapeRecord::Triangle {
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+            } => Self {
                 params0: [*x1 as f32, *y1 as f32, *x2 as f32, *y2 as f32],
                 params1: [*x3 as f32, *y3 as f32, 0.0, 0.0],
-                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                bbox: [
+                    bbox.x0 as u32,
+                    bbox.y0 as u32,
+                    bbox.x1 as u32,
+                    bbox.y1 as u32,
+                ],
                 meta: [5, 0, 0, 0],
             },
         }
     }
 }
+
+fn inv_shape_dim(value: f32) -> f32 {
+    1.0 / value.max(MIN_SHAPE_DIM)
+}
+
 impl GpuResult {
     fn to_scored(self, shape: ShapeRecord) -> Option<ScoredCandidate> {
         if self.counts[2] == 0 {
@@ -376,9 +460,17 @@ impl GpuResult {
     }
 }
 fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }
 }
-fn create_buffer(device: &wgpu::Device, label: &'static str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+fn create_buffer(
+    device: &wgpu::Device,
+    label: &'static str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size,
@@ -409,4 +501,48 @@ fn pack_target_with_alpha(target: &[u8], alpha_mask: Option<&[u8]>) -> Vec<u32> 
             pack_rgb(pixel[0], pixel[1], pixel[2]) | ((alpha as u32) << 24)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx_eq(left: f32, right: f32) {
+        assert!((left - right).abs() < 0.00001, "{left} != {right}");
+    }
+
+    #[test]
+    fn gpu_candidate_precomputes_circle_radius_sq() {
+        let candidate = GpuCandidate::from_shape(
+            &ShapeRecord::Circle {
+                x: 10.0,
+                y: 11.0,
+                r: 4.0,
+            },
+            64,
+            64,
+        );
+
+        approx_eq(candidate.params1[0], 16.0);
+    }
+
+    #[test]
+    fn gpu_candidate_precomputes_rotated_shape_trig_and_inverse_axes() {
+        let candidate = GpuCandidate::from_shape(
+            &ShapeRecord::RotatedEllipse {
+                x: 10.0,
+                y: 11.0,
+                rx: 4.0,
+                ry: 8.0,
+                angle: 90.0,
+            },
+            64,
+            64,
+        );
+
+        approx_eq(candidate.params1[0], 0.0);
+        approx_eq(candidate.params1[1], 1.0);
+        approx_eq(candidate.params1[2], 0.25);
+        approx_eq(candidate.params1[3], 0.125);
+    }
 }
