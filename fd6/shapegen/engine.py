@@ -79,9 +79,10 @@ class Engine:
         return canvas
 
     def _preview_canvas(self) -> np.ndarray:
+        canvas = self._refresh_canvas()
         if self.alpha_mask is not None:
-            return np.dstack([self.canvas, self.alpha_mask]).copy()
-        return self.canvas.copy()
+            return np.dstack([canvas, self.alpha_mask]).copy()
+        return canvas.copy()
 
     def seed_shapes(self, shapes: list[Shape]) -> None:
         """Resume mode: replay shapes onto the canvas before generation starts."""

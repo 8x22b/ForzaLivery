@@ -45,6 +45,13 @@ class PreviewPanel(QWidget):
             "minutes depending on profile (random/mutated samples) and image size."
         )
 
+    def set_queued_source(self, path: str | Path, queued_count: int = 1) -> None:
+        self.source_view.set_path(str(path))
+        self.preview_view.clear_image()
+        self.progress.setValue(0)
+        suffix = "image" if queued_count == 1 else "images"
+        self.status_label.setText(f"Queued {queued_count} {suffix}. Click Start to generate.")
+
     def on_progress(self, count: int, total: int, rms: float) -> None:
         pct = int(round(100 * count / max(1, total)))
         self.progress.setValue(min(100, pct))

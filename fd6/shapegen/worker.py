@@ -28,8 +28,10 @@ class GenerationWorker(QObject):
         self.sticker_mode = sticker_mode  # When True, keep source alpha and skip transparent areas
         self._engine: Engine | None = None
         self._paused = False
+        self._stop_requested = False
 
     def stop(self) -> None:
+        self._stop_requested = True
         if self._engine:
             self._engine.request_stop()
 
@@ -81,6 +83,8 @@ class GenerationWorker(QObject):
             target = np.asarray(img, dtype=np.uint8)
 
             self._engine = Engine(target, EngineConfig(profile=self.profile), alpha_mask=alpha_mask)
+            if self._stop_requested:
+                self._engine.request_stop()
             stem = self.image_path.stem
             final_path = self.output_dir / f"{stem}.json"
 

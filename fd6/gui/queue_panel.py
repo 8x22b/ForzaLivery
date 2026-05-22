@@ -12,10 +12,11 @@ from PySide6.QtWidgets import (
 @dataclass
 class QueueItem:
     path: Path
-    status: str = "queued"  # queued | running | done | error
+    status: str = "queued"  # queued | running | done | error | stopped
 
 
 STATUS_ICON = {"queued": "⏳", "running": "▶", "done": "✓", "error": "✗"}
+STATUS_ICON["stopped"] = "!"
 
 
 class QueueRow(QWidget):

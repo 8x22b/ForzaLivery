@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self._current_profile: Profile | None = None
         self._last_finished_json: Path | None = None  # tracks most recent completed run for Download button
         self._loaded_json_path: Path | None = None    # JSON loaded via Upload JSON (ready to inject)
+        self._stop_requested = False
         self._inject_worker = None  # InjectionWorker (set when injecting)
         self._inject_thread: QThread | None = None
 
@@ -387,8 +388,9 @@ class MainWindow(QMainWindow):
     def _on_files_selected(self, paths: list[Path]) -> None:
         for p in paths:
             self.queue.add(p)
-        if self._worker is None:
-            self._start_next()
+        if paths:
+            self.preview.set_queued_source(paths[0], len(paths))
+            self.statusBar().showMessage(f"Queued {len(paths)} image(s). Click Start to generate.", 5000)
 
     def _start_next(self) -> None:
         if self._worker is not None:
@@ -400,6 +402,7 @@ class MainWindow(QMainWindow):
         profile = self.settings_panel.build_profile()
         self._current_path = next_path
         self._current_profile = profile
+        self._stop_requested = False
         self.preview.set_source(next_path)
         self.queue.set_status(next_path, "running")
 
@@ -421,13 +424,20 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Generating: {next_path.name}")
 
     def _on_finished(self, out_path: str) -> None:
+        was_stopped = self._stop_requested
         if self._current_path:
-            self.queue.set_status(self._current_path, "done")
+            self.queue.set_status(self._current_path, "stopped" if was_stopped else "done")
         self._last_finished_json = Path(out_path)
-        self.statusBar().showMessage(f"Saved: {out_path}", 8000)
+        if was_stopped:
+            self.statusBar().showMessage(f"Stopped. Partial JSON saved: {out_path}", 8000)
+        else:
+            self.statusBar().showMessage(f"Saved: {out_path}", 8000)
         # Visual cue: green-pulse the Download JSON button so the user knows it's ready
         self.upload.mark_json_ready(self._last_finished_json)
         self._teardown_thread()
+        self._stop_requested = False
+        if was_stopped:
+            return
         # Auto-start next
         self._start_next()
 
@@ -456,6 +466,7 @@ class MainWindow(QMainWindow):
 
     def _stop_current(self) -> None:
         if self._worker:
+            self._stop_requested = True
             self._worker.stop()
 
     def _on_inject_clicked(self) -> None:

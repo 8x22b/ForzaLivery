@@ -62,3 +62,30 @@ def test_engine_stops_when_requested():
     # After stop, engine should produce a `done` event and shapes < stop_at
     assert any(e.kind == "done" for e in events)
     assert len(engine.shapes) < profile.stop_at
+
+
+def test_preview_canvas_refreshes_after_committed_shape():
+    target = _make_target(32)
+    profile = Profile(
+        name="preview",
+        compute_backend="cpu",
+        stop_at=2,
+        random_samples=30,
+        mutated_samples=5,
+        preview_every=1,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        shape_types=["circle"],
+    )
+    engine = Engine(target, EngineConfig(profile=profile, seed=2))
+
+    first_preview = None
+    for ev in engine.run():
+        if ev.kind == "preview":
+            first_preview = ev
+            break
+
+    assert first_preview is not None
+    assert first_preview.canvas is not None
+    assert engine._canvas_dirty is False
