@@ -128,6 +128,15 @@ class SettingsPanel(QWidget):
         target_row.addWidget(self.target_combo, stretch=1)
         layout.addLayout(target_row)
 
+        self.fast_scan_cb = QCheckBox("Fast memory scan", self)
+        self.fast_scan_cb.setChecked(True)
+        self.fast_scan_cb.setToolTip(
+            "ON: scan likely writable regions first and skip very large memory regions. "
+            "Much faster when the active vinyl group is in mapped/medium regions. "
+            "OFF: full reliable scan, including the slow large heap tail."
+        )
+        layout.addWidget(self.fast_scan_cb)
+
         # Inject button — label updates with target selection
         self.inject_btn = QPushButton("Inject into Forza Horizon 6")
         self.inject_btn.setEnabled(False)
@@ -148,6 +157,9 @@ class SettingsPanel(QWidget):
         """Return the key ('fh6'/'fh5'/'fh4') of the currently picked injection target."""
         data = self.target_combo.currentData()
         return str(data) if data else "fh6"
+
+    def fast_scan_enabled(self) -> bool:
+        return self.fast_scan_cb.isChecked()
 
     def _on_target_changed(self, idx: int) -> None:
         if idx < 0 or idx >= len(self._target_profiles):

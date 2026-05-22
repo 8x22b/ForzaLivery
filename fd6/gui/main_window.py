@@ -525,7 +525,8 @@ class MainWindow(QMainWindow):
             return
 
         target_key = self.settings_panel.selected_target_profile_key()
-        self._inject_worker = InjectionWorker(json_path, profile_key=target_key)
+        fast_scan = self.settings_panel.fast_scan_enabled()
+        self._inject_worker = InjectionWorker(json_path, profile_key=target_key, fast_scan=fast_scan)
         self._inject_thread = QThread(self)
         self._inject_worker.moveToThread(self._inject_thread)
 

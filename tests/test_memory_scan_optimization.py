@@ -213,10 +213,10 @@ def test_locate_livery_group_scans_private_regions_before_mapped_regions() -> No
     )
     assert proc.reads[0] == (private_base, len(private_heap))
     assert (mapped_base, len(mapped_heap)) not in proc.reads
-    assert progress[-1][1] == 1
+    assert progress[-1][1] == 2
 
 
-def test_locate_livery_group_ignores_mapped_regions() -> None:
+def test_locate_livery_group_uses_mapped_regions_as_last_resort() -> None:
     layer_count = 4
     mapped_base = 0x3400_0000
     group_addr = mapped_base + 0x100
@@ -233,13 +233,15 @@ def test_locate_livery_group_ignores_mapped_regions() -> None:
     }
     proc = FakeProcess([_region(mapped_base, bytes(mapped_heap), MEM_MAPPED)], memory)
 
-    assert locate_livery_group(proc, layer_count) is None
-    assert proc.reads == []
+    assert locate_livery_group(proc, layer_count) == (group_addr, table_addr)
+    assert proc.reads[0] == (mapped_base, len(mapped_heap))
 
 
 def test_livery_heap_regions_defer_huge_regions() -> None:
     small = _region(0x3700_0000, b'\x00' * 0x400)
     medium = _region(0x3800_0000, b'\x00' * 0x800)
+    mapped = _region(0x3A00_0000, b'\x00' * 0x400, MEM_MAPPED)
+    image = _region(0x3B00_0000, b'\x00' * 0x400, MEM_IMAGE)
     huge = MemoryRegion(
         base=0x3900_0000,
         size=128 * 1024 * 1024,
@@ -247,10 +249,28 @@ def test_livery_heap_regions_defer_huge_regions() -> None:
         type=MEM_PRIVATE,
     )
 
-    assert [r.base for r in _livery_heap_regions([huge, medium, small])] == [
+    assert [r.base for r in _livery_heap_regions([huge, mapped, image, medium, small])] == [
         small.base,
         medium.base,
         huge.base,
+        mapped.base,
+    ]
+
+
+def test_livery_heap_regions_fast_mode_prioritizes_mapped_and_skips_huge(monkeypatch) -> None:
+    private = _region(0x3C00_0000, b'\x00' * 0x400)
+    mapped = _region(0x3D00_0000, b'\x00' * 0x800, MEM_MAPPED)
+    huge = MemoryRegion(
+        base=0x3E00_0000,
+        size=0x2000,
+        protect=PAGE_READWRITE,
+        type=MEM_PRIVATE,
+    )
+    monkeypatch.setattr("fd6.inject.fh6_injector.LIVERY_DEFERRED_REGION_SIZE", 0x1000)
+
+    assert [r.base for r in _livery_heap_regions([huge, private, mapped], fast_scan=True)] == [
+        mapped.base,
+        private.base,
     ]
 
 
@@ -291,6 +311,32 @@ def test_locate_livery_group_reads_large_region_in_blocks(monkeypatch) -> None:
     assert locate_livery_group(proc, layer_count) == (group_addr, table_addr)
     assert (heap_base, len(heap)) not in proc.reads
     assert (heap_base, block_size) in proc.reads
+
+
+def test_locate_livery_group_fast_mode_skips_huge_private_tail(monkeypatch) -> None:
+    layer_count = 4
+    huge_base = 0x3F00_0000
+    group_addr = huge_base + 0x100
+    table_addr = 0x4000_0000
+    layer_addrs = [0x4100_0000 + i * 0x1000 for i in range(layer_count)]
+
+    heap = bytearray(0x400)
+    struct.pack_into('<H', heap, group_addr - huge_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, group_addr - huge_base + TABLE_OFF, table_addr)
+    memory = {
+        huge_base: bytes(heap),
+        table_addr: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    region = MemoryRegion(base=huge_base, size=len(heap), protect=PAGE_READWRITE, type=MEM_PRIVATE)
+    monkeypatch.setattr("fd6.inject.fh6_injector.LIVERY_DEFERRED_REGION_SIZE", 0x100)
+
+    fast_proc = FakeProcess([region], memory)
+    assert locate_livery_group(fast_proc, layer_count, fast_scan=True) is None
+    assert (huge_base, len(heap)) not in fast_proc.reads
+
+    full_proc = FakeProcess([region], memory)
+    assert locate_livery_group(full_proc, layer_count, fast_scan=False) == (group_addr, table_addr)
 
 
 def test_locate_livery_group_any_scans_region_once_for_multiple_counts() -> None:
@@ -345,6 +391,53 @@ def test_locate_livery_group_any_keeps_requested_count_priority() -> None:
         preferred_count,
     )
     assert proc.reads.count((heap_base, len(heap))) == 1
+
+
+def test_locate_livery_group_accepts_single_strict_sample_candidate_below_full_threshold() -> None:
+    layer_count = 20
+    heap_base = 0x3F00_0000
+    group_addr = heap_base + 0x100
+    table_addr = 0x4000_0000
+    valid_layer_addrs = [0x4100_0000 + i * 0x1000 for i in range(16)]
+
+    heap = bytearray(0x400)
+    struct.pack_into('<H', heap, group_addr - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, group_addr - heap_base + TABLE_OFF, table_addr)
+    table = _table(valid_layer_addrs + [0] * (layer_count - len(valid_layer_addrs)))
+    memory = {
+        heap_base: bytes(heap),
+        table_addr: table,
+        **{addr: _valid_layer() for addr in valid_layer_addrs},
+    }
+    proc = FakeProcess([_region(heap_base, bytes(heap))], memory)
+
+    assert locate_livery_group(proc, layer_count) == (group_addr, table_addr)
+
+
+def test_locate_livery_group_rejects_multiple_weak_strict_sample_candidates() -> None:
+    layer_count = 20
+    heap_base = 0x4200_0000
+    first_group = heap_base + 0x100
+    second_group = heap_base + 0x200
+    first_table = 0x4300_0000
+    second_table = 0x4400_0000
+    first_layers = [0x4500_0000 + i * 0x1000 for i in range(16)]
+    second_layers = [0x4600_0000 + i * 0x1000 for i in range(16)]
+
+    heap = bytearray(0x400)
+    struct.pack_into('<H', heap, first_group - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, first_group - heap_base + TABLE_OFF, first_table)
+    struct.pack_into('<H', heap, second_group - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', heap, second_group - heap_base + TABLE_OFF, second_table)
+    memory = {
+        heap_base: bytes(heap),
+        first_table: _table(first_layers + [0] * (layer_count - len(first_layers))),
+        second_table: _table(second_layers + [0] * (layer_count - len(second_layers))),
+        **{addr: _valid_layer() for addr in first_layers + second_layers},
+    }
+    proc = FakeProcess([_region(heap_base, bytes(heap))], memory)
+
+    assert locate_livery_group(proc, layer_count) is None
 
 
 def test_rtti_vtable_scan_reads_image_region_once() -> None:
@@ -444,6 +537,44 @@ def test_rtti_heap_scan_reads_large_region_in_blocks(monkeypatch) -> None:
     assert (heap_base, block_size) in proc.reads
 
 
+def test_rtti_fast_scan_skips_huge_private_regions_and_checks_mapped(monkeypatch) -> None:
+    layer_count = 4
+    huge_base = 0x4370_0000
+    mapped_base = 0x4380_0000
+    mapped_group = mapped_base + 0x80
+    mapped_table = 0x4390_0000
+    vtable = 0x1400_0708
+    huge_heap = bytearray(0x400)
+    mapped_heap = bytearray(0x300)
+    struct.pack_into('<Q', mapped_heap, mapped_group - mapped_base, vtable)
+    struct.pack_into('<H', mapped_heap, mapped_group - mapped_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', mapped_heap, mapped_group - mapped_base + TABLE_OFF, mapped_table)
+    proc = FakeProcess(
+        [
+            MemoryRegion(base=huge_base, size=len(huge_heap), protect=PAGE_READWRITE, type=MEM_PRIVATE),
+            _region(mapped_base, bytes(mapped_heap), MEM_MAPPED),
+        ],
+        {
+            huge_base: bytes(huge_heap),
+            mapped_base: bytes(mapped_heap),
+        },
+    )
+    profile = SimpleNamespace(
+        rtti_class_name=b'.?AVCLiveryGroup@@',
+        livery_count_offset=COUNT_OFF,
+        layer_table_offset=TABLE_OFF,
+    )
+    monkeypatch.setattr(rtti_locator, '_get_main_module_base', lambda _pid: 0x1400_0000)
+    monkeypatch.setattr(rtti_locator, '_find_clivery_group_vtables', lambda *args, **kwargs: [vtable])
+    monkeypatch.setattr(rtti_locator, 'RTTI_DEFERRED_REGION_SIZE', 0x350)
+
+    assert rtti_locator.find_livery_group_candidates(
+        proc, 1234, profile, layer_count, fast_scan=True
+    ) == [(mapped_group, mapped_table)]
+    assert (huge_base, len(huge_heap)) not in proc.reads
+    assert (mapped_base, len(mapped_heap)) in proc.reads
+
+
 def test_rtti_heap_scan_matches_multiple_counts_in_one_pass(monkeypatch) -> None:
     preferred_count = 4
     fallback_count = 8
@@ -504,7 +635,10 @@ def test_injector_rtti_fallback_scans_all_counts_once_and_preserves_priority(mon
     injector._proc = proc
     calls = []
 
-    def _fake_rtti_any(proc_arg, pid, profile, counts, progress_cb=None, accept_cb=None, status_cb=None):
+    def _fake_rtti_any(
+        proc_arg, pid, profile, counts, progress_cb=None, accept_cb=None,
+        status_cb=None, fast_scan=False,
+    ):
         calls.append((proc_arg, pid, profile, counts))
         candidates = [
             (fallback_group, fallback_table, fallback_count),
@@ -524,6 +658,36 @@ def test_injector_rtti_fallback_scans_all_counts_once_and_preserves_priority(mon
     )
     assert len(calls) == 1
     assert calls[0][3] == [preferred_count, fallback_count]
+
+
+def test_injector_accepts_single_rtti_candidate_for_fallback_count(monkeypatch) -> None:
+    preferred_count = 4
+    fallback_count = 500
+    fallback_group = 0x4C80_0000
+    fallback_table = 0x4C90_0000
+    valid_layers = [0x4CA0_0000 + i * 0x1000 for i in range(16)]
+    memory = {
+        fallback_table: _table(valid_layers + [0] * (fallback_count - len(valid_layers))),
+        **{addr: _valid_layer() for addr in valid_layers},
+    }
+    proc = FakeProcess([], memory)
+    injector = FH6Injector(pid=1234, profile=SimpleNamespace())
+    injector._proc = proc
+
+    def _fake_rtti_any(
+        proc_arg, pid, profile, counts, progress_cb=None, accept_cb=None,
+        status_cb=None, fast_scan=False,
+    ):
+        assert counts == [preferred_count, fallback_count]
+        return [(fallback_group, fallback_table, fallback_count)]
+
+    monkeypatch.setattr("fd6.inject.fh6_injector.rtti_find_candidates_any", _fake_rtti_any)
+
+    assert injector._try_rtti_locate_any([preferred_count, fallback_count]) == (
+        fallback_group,
+        fallback_table,
+        fallback_count,
+    )
 
 
 def test_injector_reuses_valid_cached_group_before_scanning(monkeypatch) -> None:

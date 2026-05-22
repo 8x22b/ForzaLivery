@@ -117,11 +117,15 @@ def _read_u64_from_snapshot(snapshot: _MemorySnapshot, addr: int) -> int | None:
     return struct.unpack_from('<Q', snapshot.data, offset)[0]
 
 
-def _private_heap_regions(proc: ProcessHandle):
+def _heap_regions(proc: ProcessHandle, fast_scan: bool = False):
     regions = [
         region for region in proc.enumerate_regions()
-        if region.is_private and region.readable and region.writable
+        if region.readable and region.writable and not region.is_image
     ]
+    if fast_scan:
+        likely = [region for region in regions if region.size <= RTTI_DEFERRED_REGION_SIZE]
+        return sorted(likely, key=lambda region: (region.is_private, region.size))
+    regions = [region for region in regions if region.is_private]
     return sorted(regions, key=lambda region: (region.size > RTTI_DEFERRED_REGION_SIZE, region.size))
 
 
@@ -309,6 +313,7 @@ def _find_clivery_group_vtables(proc: ProcessHandle, module_base: int,
 def find_livery_group_candidates(
     proc: ProcessHandle, pid: int, profile,
     layer_count: int, progress_cb=None, accept_cb=None, status_cb=None,
+    fast_scan: bool = False,
 ) -> list[tuple[int, int]]:
     """Return [(group_addr, table_addr), ...] candidates discovered via RTTI.
 
@@ -335,6 +340,7 @@ def find_livery_group_candidates(
         progress_cb=progress_cb,
         accept_cb=(_accept_any if accept_cb is not None else None),
         status_cb=status_cb,
+        fast_scan=fast_scan,
     )
     return [(group_addr, table_addr) for group_addr, table_addr, _count in candidates]
 
@@ -342,6 +348,7 @@ def find_livery_group_candidates(
 def find_livery_group_candidates_any(
     proc: ProcessHandle, pid: int, profile,
     layer_counts: list[int], progress_cb=None, accept_cb=None, status_cb=None,
+    fast_scan: bool = False,
 ) -> list[tuple[int, int, int]]:
     """Return [(group_addr, table_addr, layer_count), ...] for RTTI candidates.
 
@@ -372,12 +379,12 @@ def find_livery_group_candidates_any(
             f"Scanning game heap once for {len(ordered_counts)} accepted layer count(s)..."
         )
 
-    private_regions = _private_heap_regions(proc)
+    heap_regions = _heap_regions(proc, fast_scan=fast_scan)
 
     candidates: list[tuple[int, int, int]] = []
     seen_groups: set[int] = set()
-    total = len(private_regions)
-    for ri, region in enumerate(private_regions):
+    total = len(heap_regions)
+    for ri, region in enumerate(heap_regions):
         for snapshot in _iter_region_snapshots(proc, region):
             for pos in _iter_vtable_hits(snapshot.data, vtables):
                 group_addr = snapshot.base + pos

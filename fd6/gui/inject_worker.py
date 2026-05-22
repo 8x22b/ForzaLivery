@@ -20,10 +20,11 @@ class InjectionWorker(QObject):
     status = Signal(str, str)               # message, severity ("info"|"success"|"warning"|"error")
     done = Signal()
 
-    def __init__(self, json_path: Path, profile_key: str = "fh6") -> None:
+    def __init__(self, json_path: Path, profile_key: str = "fh6", fast_scan: bool = True) -> None:
         super().__init__()
         self.json_path = Path(json_path)
         self.profile_key = profile_key
+        self.fast_scan = fast_scan
 
     def run(self) -> None:
         from fd6.inject import FH6Injector, patterns_are_populated
@@ -69,6 +70,12 @@ class InjectionWorker(QObject):
                 "(typically an extra 2–5 minutes on a large game).",
                 "info",
             )
+            if self.fast_scan:
+                self.status.emit(
+                    "Fast memory scan is enabled: FD6 will check likely writable "
+                    "regions first and skip the slow large-region tail.",
+                    "info",
+                )
             self.status.emit(f"Attaching to {profile.label}...", "info")
             inj.attach()
             if profile.beta:
@@ -94,6 +101,7 @@ class InjectionWorker(QObject):
                 progress_cb=self._on_scan_progress,
                 layer_count=n_shapes,
                 status_cb=_on_phase_status,
+                fast_scan=self.fast_scan,
             )
             slots = handle.layer_count
             if n_shapes > slots:

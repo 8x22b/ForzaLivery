@@ -168,12 +168,27 @@ def _read_layer_pointers(proc: ProcessHandle, table_addr: int, layer_count: int)
     return [_read_u64(proc, table_addr + i * 8) for i in range(layer_count)]
 
 
-def _livery_heap_regions(regions: list[MemoryRegion]) -> list[MemoryRegion]:
-    candidates = (
+def _livery_heap_regions(regions: list[MemoryRegion], fast_scan: bool = False) -> list[MemoryRegion]:
+    candidates = [
         r for r in regions
-        if r.is_private and r.readable and r.writable and r.size >= MIN_LIVERY_GROUP_REGION_SIZE
+        if (
+            not r.is_image
+            and r.readable
+            and r.writable
+            and r.size >= MIN_LIVERY_GROUP_REGION_SIZE
+        )
+    ]
+    if fast_scan:
+        likely = [r for r in candidates if r.size <= LIVERY_DEFERRED_REGION_SIZE]
+        return sorted(likely, key=lambda r: (r.is_private, r.size))
+    return sorted(
+        candidates,
+        key=lambda r: (
+            not r.is_private,
+            r.size > LIVERY_DEFERRED_REGION_SIZE,
+            r.size,
+        ),
     )
-    return sorted(candidates, key=lambda r: (r.size > LIVERY_DEFERRED_REGION_SIZE, r.size))
 
 
 def _iter_region_blocks(
@@ -363,7 +378,7 @@ def _count_loose_valid_layers(proc: ProcessHandle, table_addr: int, layer_count:
 
 def locate_livery_group(
     proc: ProcessHandle, layer_count: int,
-    progress_cb=None, max_candidates: int = 200000,
+    progress_cb=None, max_candidates: int = 200000, fast_scan: bool = False,
 ) -> tuple[int, int] | None:
     """Find LiveryGroup + layer table by scanning heap for u16 == layer_count.
 
@@ -376,7 +391,7 @@ def locate_livery_group(
     sphere-template layer table has uniform, valid fields across all entries,
     so a 16/16 perfect score is the right bar.
     """
-    result = locate_livery_group_any(proc, [layer_count], progress_cb, max_candidates)
+    result = locate_livery_group_any(proc, [layer_count], progress_cb, max_candidates, fast_scan=fast_scan)
     if result is None:
         return None
     group_addr, table_addr, _count = result
@@ -388,14 +403,17 @@ def locate_livery_group_any(
     layer_counts: list[int],
     progress_cb=None,
     max_candidates: int = 200000,
+    fast_scan: bool = False,
 ) -> tuple[int, int, int] | None:
     ordered_counts = list(dict.fromkeys(count for count in layer_counts if 0 < count <= 0xFFFF))
     if not ordered_counts:
         return None
-    regions = _livery_heap_regions(proc.enumerate_regions())
+    regions = _livery_heap_regions(proc.enumerate_regions(), fast_scan=fast_scan)
     total = len(regions)
     candidates = 0
     perfect: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
+    strict_sampled: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
+    seen_groups: set[int] = set()
     for i, r in enumerate(regions):
         for block_base, data in _iter_region_blocks(proc, r):
             for pos, found_count in _iter_layer_count_hits(data, block_base, ordered_counts):
@@ -406,6 +424,8 @@ def locate_livery_group_any(
                 count_addr = block_base + pos
                 group_addr = count_addr - COUNT_OFF
                 if group_addr < r.base:
+                    continue
+                if group_addr in seen_groups:
                     continue
                 if group_addr % 8 != 0:
                     continue
@@ -422,6 +442,7 @@ def locate_livery_group_any(
                         ok = False
                         break
                 if ok:
+                    seen_groups.add(group_addr)
                     # First candidate that passes the strict 16/16 gate AND the full
                     # 95% table coverage check is the winner — we return early
                     # instead of scanning the rest of memory. Saves significant time
@@ -430,6 +451,7 @@ def locate_livery_group_any(
                     # picking a non-active one) is unchanged from the prior behavior,
                     # which already used "first by sort order" as the tiebreaker.
                     valid_full = _count_valid_layers(proc, table_addr, found_count)
+                    strict_sampled[found_count].append((valid_full, group_addr, table_addr))
                     if valid_full >= found_count * SPHERE_FULL_TABLE_THRESHOLD:
                         if progress_cb:
                             progress_cb(i + 1, total, sum(len(items) for items in perfect.values()) + 1)
@@ -437,7 +459,10 @@ def locate_livery_group_any(
                             return (group_addr, table_addr, found_count)
                         perfect[found_count].append((valid_full, group_addr, table_addr))
         if progress_cb: progress_cb(i + 1, total, sum(len(items) for items in perfect.values()))
-    return _pick_best_located_count(perfect, ordered_counts)
+    located = _pick_best_located_count(perfect, ordered_counts)
+    if located is not None:
+        return located
+    return _pick_single_strict_sample(strict_sampled, ordered_counts)
 
 
 def _pick_best_located_count(
@@ -452,6 +477,22 @@ def _pick_best_located_count(
         if valid_full >= count * SPHERE_FULL_TABLE_THRESHOLD:
             return group_addr, table_addr, count
     return None
+
+
+def _pick_single_strict_sample(
+    sampled: dict[int, list[tuple[int, int, int]]],
+    ordered_counts: list[int],
+) -> tuple[int, int, int] | None:
+    matches: list[tuple[int, int, int, int]] = []
+    for count in ordered_counts:
+        matches.extend(
+            (valid_full, group_addr, table_addr, count)
+            for valid_full, group_addr, table_addr in sampled[count]
+        )
+    if len(matches) != 1:
+        return None
+    _valid_full, group_addr, table_addr, count = matches[0]
+    return group_addr, table_addr, count
 
 
 def _count_valid_layers(proc: ProcessHandle, table_addr: int, layer_count: int) -> int:
@@ -579,6 +620,7 @@ class FH6Injector(Injector):
         layer_counts: list[int],
         progress_cb=None,
         status_cb=None,
+        fast_scan: bool = False,
     ) -> tuple[int, int, int] | None:
         """RTTI fallback for several acceptable layer counts in one memory pass."""
         if self._proc is None or self.pid is None:
@@ -596,6 +638,13 @@ class FH6Injector(Injector):
                     return None
             return _count_loose_valid_layers(proc, table_addr, count_try)
 
+        def _valid_loose_sample(table_addr: int, count_try: int) -> bool:
+            sample_n = min(count_try, 16)
+            pointers = _read_layer_pointers(proc, table_addr, sample_n)
+            if len(pointers) != sample_n:
+                return False
+            return all(_loose_validate_layer(proc, lptr) for lptr in pointers)
+
         def _accept(_group_addr: int, table_addr: int, found_count: int) -> bool:
             """Inline early-exit: stop scanning as soon as a candidate passes
             loose 16-layer sample + 95% full-table loose validation. Saves a
@@ -611,15 +660,15 @@ class FH6Injector(Injector):
                 progress_cb=(progress_cb if progress_cb else None),
                 accept_cb=_accept,
                 status_cb=(status_cb if status_cb else None),
+                fast_scan=fast_scan,
             )
         except Exception:
             return None
         if not candidates:
             return None
-        # If accept_cb fired, candidates is a single confirmed preferred-count pair.
         if len(candidates) == 1:
             group_addr, table_addr, found_count = candidates[0]
-            if found_count == preferred_count:
+            if found_count in ordered_counts and _valid_loose_sample(table_addr, found_count):
                 return group_addr, table_addr, found_count
         # Otherwise (no early accept): pick best by full-table loose validity.
         scored_by_count: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
@@ -638,7 +687,8 @@ class FH6Injector(Injector):
         return None
 
     def find_active_vinyl_group(self, progress_cb=None, layer_count: int | None = None,
-                                color_progress_cb=None, status_cb=None) -> VinylGroupHandle:
+                                color_progress_cb=None, status_cb=None,
+                                fast_scan: bool = False) -> VinylGroupHandle:
         """Locate the active LiveryGroup.
 
         **Sphere-fingerprint scan is the PRIMARY locator for every target.**
@@ -671,21 +721,33 @@ class FH6Injector(Injector):
         tries = [count for count in tries if count is not None]
         primary = self._try_cached_livery_group(tries)
         if primary is None:
-            primary = locate_livery_group_any(self._proc, tries, progress_cb=progress_cb)
+            primary = locate_livery_group_any(self._proc, tries, progress_cb=progress_cb, fast_scan=fast_scan)
         if primary is None:
             if status_cb:
-                status_cb(
-                    "Sphere-template scan found no fresh matching group "
-                    "(template may already be painted). Falling back to RTTI "
-                    "vtable scan - this can take an extra 2-5 minutes on a "
-                    "large game while it reads the code section. "
-                    "DO NOT click anything in FD6 or interact with the app during "
-                    "this phase - clicking can trigger a 'Not Responding' freeze "
-                    "that may force-quit the injector before it finishes. The "
-                    "scan is running in the background and will resume the dialog "
-                    "once a candidate is located."
-                )
-            primary = self._try_rtti_locate_any(tries, progress_cb=progress_cb, status_cb=status_cb)
+                if fast_scan:
+                    status_cb(
+                        "Fast scan found no matching group in likely regions. "
+                        "Trying the RTTI fallback in fast mode. If this still fails, "
+                        "disable Fast scan and run the full memory pass."
+                    )
+                else:
+                    status_cb(
+                        "Sphere-template scan found no fresh matching group "
+                        "(template may already be painted). Falling back to RTTI "
+                        "vtable scan - this can take an extra 2-5 minutes on a "
+                        "large game while it reads the code section. "
+                        "DO NOT click anything in FD6 or interact with the app during "
+                        "this phase - clicking can trigger a 'Not Responding' freeze "
+                        "that may force-quit the injector before it finishes. The "
+                        "scan is running in the background and will resume the dialog "
+                        "once a candidate is located."
+                    )
+            primary = self._try_rtti_locate_any(
+                tries,
+                progress_cb=progress_cb,
+                status_cb=status_cb,
+                fast_scan=fast_scan,
+            )
         if primary is not None:
             self._group_addr, self._table_addr, count_try = primary
             self._layer_count = count_try
