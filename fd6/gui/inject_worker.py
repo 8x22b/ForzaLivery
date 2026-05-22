@@ -72,8 +72,8 @@ class InjectionWorker(QObject):
             )
             if self.fast_scan:
                 self.status.emit(
-                    "Fast memory scan is enabled: FD6 will check likely writable "
-                    "regions first and skip the slow large-region tail.",
+                    "Fast memory scan is enabled: FD6 will check large writable "
+                    "regions first and skip tiny region noise.",
                     "info",
                 )
             self.status.emit(f"Attaching to {profile.label}...", "info")

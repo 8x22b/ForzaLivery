@@ -131,9 +131,9 @@ class SettingsPanel(QWidget):
         self.fast_scan_cb = QCheckBox("Fast memory scan", self)
         self.fast_scan_cb.setChecked(True)
         self.fast_scan_cb.setToolTip(
-            "ON: scan likely writable regions first and skip very large memory regions. "
-            "Much faster when the active vinyl group is in mapped/medium regions. "
-            "OFF: full reliable scan, including the slow large heap tail."
+            "ON: scan large writable regions first and skip the tiny region noise. "
+            "Much faster when the active vinyl group lives in the large heap/mapped regions. "
+            "OFF: full reliable scan, including all small regions."
         )
         layout.addWidget(self.fast_scan_cb)
 

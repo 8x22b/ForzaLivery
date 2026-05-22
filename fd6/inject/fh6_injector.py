@@ -89,6 +89,7 @@ SPHERE_FULL_TABLE_THRESHOLD = 0.85
 MIN_LIVERY_GROUP_REGION_SIZE = TABLE_OFF + 8
 LIVERY_SCAN_BLOCK_SIZE = 8 * 1024 * 1024
 LIVERY_DEFERRED_REGION_SIZE = 64 * 1024 * 1024
+LIVERY_FAST_MIN_REGION_SIZE = 1 * 1024 * 1024
 _LIVERY_GROUP_CACHE: dict[tuple[int, str], tuple[int, int, int]] = {}
 
 
@@ -179,8 +180,8 @@ def _livery_heap_regions(regions: list[MemoryRegion], fast_scan: bool = False) -
         )
     ]
     if fast_scan:
-        likely = [r for r in candidates if r.size <= LIVERY_DEFERRED_REGION_SIZE]
-        return sorted(likely, key=lambda r: (r.is_private, r.size))
+        likely = [r for r in candidates if r.size >= LIVERY_FAST_MIN_REGION_SIZE]
+        return sorted(likely, key=lambda r: (-r.size, not r.is_private))
     return sorted(
         candidates,
         key=lambda r: (
