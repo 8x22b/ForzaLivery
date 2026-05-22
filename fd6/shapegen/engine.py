@@ -42,6 +42,7 @@ class Engine:
         self.shapes: list[Shape] = []
         self._stop = False
         self._pause = False
+        self._canvas_dirty = False
         seed = config.seed or (int(time.time() * 1000) & 0xFFFFFFFF)
         self.rng = random.Random(seed)
 
@@ -55,7 +56,9 @@ class Engine:
             initial_canvas.tobytes(),
             max_threads,
             alpha_bytes,
+            getattr(self.profile, "compute_backend", "cpu"),
         )
+        self.backend = str(self._core.backend_name())
         self.canvas = initial_canvas
         self.rms = float(self._core.current_rms())
         self.start_rms = self.rms
@@ -67,9 +70,12 @@ class Engine:
         self._pause = paused
 
     def _refresh_canvas(self) -> np.ndarray:
+        if not self._canvas_dirty:
+            return self.canvas
         data = self._core.canvas_bytes()
         canvas = np.frombuffer(data, dtype=np.uint8).reshape((self.h, self.w, 3)).copy()
         self.canvas = canvas
+        self._canvas_dirty = False
         return canvas
 
     def _preview_canvas(self) -> np.ndarray:
@@ -84,6 +90,7 @@ class Engine:
             result = self._core.commit_shape(shape.to_json(), False)
             self.rms = float(result["rms"])
             self.shapes.append(shape)
+            self._canvas_dirty = True
         self._refresh_canvas()
 
     def _step(self, types: list[str]) -> dict | None:
@@ -96,7 +103,7 @@ class Engine:
         if record is None:
             return None
         self.rms = float(record["rms"])
-        self._refresh_canvas()
+        self._canvas_dirty = True
         self.shapes.append(shape_from_json(record))
         return record
 

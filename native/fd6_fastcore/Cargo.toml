@@ -12,3 +12,6 @@ pyo3 = { version = "0.22", features = ["extension-module"] }
 rand = { version = "0.8", features = ["small_rng"] }
 rand_distr = "0.4"
 rayon = "1.10"
+bytemuck = { version = "1.16", features = ["derive"] }
+pollster = "0.4"
+wgpu = { version = "26", features = ["wgsl"] }

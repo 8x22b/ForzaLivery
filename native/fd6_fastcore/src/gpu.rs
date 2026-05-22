@@ -1,0 +1,367 @@
+use std::sync::mpsc;
+
+use bytemuck::{cast_slice, bytes_of, Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+use crate::engine_math::{pack_rgb, pack_rgb_pixels};
+use crate::types::{ScoredCandidate, ShapeRecord};
+
+const FIXED_ALPHA: u8 = 128;
+const WORKGROUP_SIZE: u32 = 64;
+
+pub enum SearchBackend {
+    Cpu,
+    GpuPrototype(GpuBatchScorer),
+}
+
+impl SearchBackend {
+    pub fn new(
+        request: &str,
+        width: usize,
+        height: usize,
+        target: &[u8],
+        initial_canvas: &[u8],
+        alpha_mask: Option<&[u8]>,
+    ) -> Self {
+        match request {
+            "cpu" | "auto" => Self::Cpu,
+            "gpu" => GpuBatchScorer::new(width, height, target, initial_canvas, alpha_mask)
+                .map(Self::GpuPrototype)
+                .unwrap_or(Self::Cpu),
+            _ => Self::Cpu,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::GpuPrototype(_) => "gpu",
+        }
+    }
+}
+
+pub struct GpuBatchScorer {
+    width: usize,
+    height: usize,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    target_buffer: wgpu::Buffer,
+    canvas_buffer: wgpu::Buffer,
+    params_buffer: wgpu::Buffer,
+    alpha_present: u32,
+    canvas_revision: Option<u64>,
+}
+
+impl GpuBatchScorer {
+    fn new(
+        width: usize,
+        height: usize,
+        target: &[u8],
+        initial_canvas: &[u8],
+        alpha_mask: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+        }))
+        .map_err(|err| format!("request_adapter failed: {err}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("fd6_gpu_prototype"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|err| format!("request_device failed: {err}"))?;
+
+        let target_packed = pack_target_with_alpha(target, alpha_mask);
+        let canvas_packed = pack_rgb_pixels(initial_canvas);
+        let alpha_present = u32::from(alpha_mask.is_some());
+        let target_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fd6_gpu_target"),
+            contents: cast_slice(&target_packed),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let canvas_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fd6_gpu_canvas"),
+            contents: cast_slice(&canvas_packed),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fd6_gpu_params"),
+            contents: bytes_of(&EvalParams {
+                dims: [width as u32, height as u32, 0, alpha_present],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fd6_gpu_bind_group_layout"),
+            entries: &[
+                storage_layout_entry(0, true),
+                storage_layout_entry(1, true),
+                storage_layout_entry(2, true),
+                storage_layout_entry(3, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fd6_gpu_pipeline_layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fd6_gpu_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("gpu_eval.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("fd6_gpu_pipeline"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("main"),
+            cache: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        });
+
+        Ok(Self {
+            width,
+            height,
+            device,
+            queue,
+            pipeline,
+            bind_group_layout,
+            target_buffer,
+            canvas_buffer,
+            params_buffer,
+            alpha_present,
+            canvas_revision: None,
+        })
+    }
+
+    pub fn evaluate(
+        &mut self,
+        shapes: &[ShapeRecord],
+        canvas_packed: &[u32],
+        canvas_revision: u64,
+    ) -> Result<Vec<ScoredCandidate>, String> {
+        if shapes.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.canvas_revision != Some(canvas_revision) {
+            self.queue
+                .write_buffer(&self.canvas_buffer, 0, cast_slice(canvas_packed));
+            self.canvas_revision = Some(canvas_revision);
+        }
+
+        let gpu_candidates: Vec<GpuCandidate> = shapes
+            .iter()
+            .map(|shape| GpuCandidate::from_shape(shape, self.width, self.height))
+            .collect();
+        let output_size = (std::mem::size_of::<GpuResult>() * gpu_candidates.len()) as u64;
+        let candidate_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fd6_gpu_candidates"),
+            contents: cast_slice(&gpu_candidates),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let output_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fd6_gpu_output"),
+            size: output_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fd6_gpu_readback"),
+            size: output_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(
+            &self.params_buffer,
+            0,
+            bytes_of(&EvalParams {
+                dims: [self.width as u32, self.height as u32, gpu_candidates.len() as u32, self.alpha_present],
+            }),
+        );
+
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fd6_gpu_bind_group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_group_entry(0, &self.target_buffer),
+                bind_group_entry(1, &self.canvas_buffer),
+                bind_group_entry(2, &candidate_buffer),
+                bind_group_entry(3, &output_buffer),
+                bind_group_entry(4, &self.params_buffer),
+            ],
+        });
+
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("fd6_gpu_encoder"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("fd6_gpu_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(div_ceil_u32(gpu_candidates.len() as u32, WORKGROUP_SIZE), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output_buffer, 0, &readback, 0, output_size);
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait);
+        rx.recv()
+            .map_err(|_| "GPU readback channel closed".to_string())?
+            .map_err(|err| format!("GPU readback failed: {err}"))?;
+
+        let mapped = slice.get_mapped_range();
+        let raw: Vec<GpuResult> = cast_slice(&mapped).to_vec();
+        drop(mapped);
+        readback.unmap();
+
+        Ok(shapes
+            .iter()
+            .cloned()
+            .zip(raw)
+            .filter_map(|(shape, result)| result.to_scored(shape))
+            .collect())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct EvalParams {
+    dims: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuCandidate {
+    params0: [f32; 4],
+    params1: [f32; 4],
+    bbox: [u32; 4],
+    meta: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuResult {
+    header: [f32; 4],
+    color: [u32; 4],
+    counts: [u32; 4],
+}
+
+impl GpuCandidate {
+    fn from_shape(shape: &ShapeRecord, width: usize, height: usize) -> Self {
+        let bbox = shape.bbox(width, height);
+        match shape {
+            ShapeRecord::Circle { x, y, r } => Self {
+                params0: [*x as f32, *y as f32, *r as f32, 0.0],
+                params1: [0.0; 4],
+                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                meta: [0, 0, 0, 0],
+            },
+            ShapeRecord::Ellipse { x, y, rx, ry } => Self {
+                params0: [*x as f32, *y as f32, *rx as f32, *ry as f32],
+                params1: [0.0; 4],
+                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                meta: [1, 0, 0, 0],
+            },
+            ShapeRecord::RotatedEllipse { x, y, rx, ry, angle } => Self {
+                params0: [*x as f32, *y as f32, *rx as f32, *ry as f32],
+                params1: [*angle as f32, 0.0, 0.0, 0.0],
+                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                meta: [2, 0, 0, 0],
+            },
+            ShapeRecord::Rectangle { x, y, hw, hh } => Self {
+                params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
+                params1: [0.0; 4],
+                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                meta: [3, 0, 0, 0],
+            },
+            ShapeRecord::RotatedRectangle { x, y, hw, hh, angle } => Self {
+                params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
+                params1: [*angle as f32, 0.0, 0.0, 0.0],
+                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                meta: [4, 0, 0, 0],
+            },
+            ShapeRecord::Triangle { x1, y1, x2, y2, x3, y3 } => Self {
+                params0: [*x1 as f32, *y1 as f32, *x2 as f32, *y2 as f32],
+                params1: [*x3 as f32, *y3 as f32, 0.0, 0.0],
+                bbox: [bbox.x0 as u32, bbox.y0 as u32, bbox.x1 as u32, bbox.y1 as u32],
+                meta: [5, 0, 0, 0],
+            },
+        }
+    }
+}
+
+impl GpuResult {
+    fn to_scored(self, shape: ShapeRecord) -> Option<ScoredCandidate> {
+        if self.counts[2] == 0 {
+            return None;
+        }
+        Some(ScoredCandidate {
+            shape,
+            color: [
+                self.color[0].min(255) as u8,
+                self.color[1].min(255) as u8,
+                self.color[2].min(255) as u8,
+                FIXED_ALPHA,
+            ],
+            improvement: self.header[0] as f64,
+        })
+    }
+}
+
+fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }
+}
+
+fn storage_layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn div_ceil_u32(value: u32, divisor: u32) -> u32 {
+    (value + divisor - 1) / divisor
+}
+
+fn pack_target_with_alpha(target: &[u8], alpha_mask: Option<&[u8]>) -> Vec<u32> {
+    target
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(index, pixel)| {
+            let alpha = alpha_mask.map(|mask| mask[index]).unwrap_or(0);
+            pack_rgb(pixel[0], pixel[1], pixel[2]) | ((alpha as u32) << 24)
+        })
+        .collect()
+}

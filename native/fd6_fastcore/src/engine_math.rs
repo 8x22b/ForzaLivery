@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use crate::types::{EvaluatedCandidate, ShapeKind, Span};
+use crate::types::{ScoredCandidate, ShapeKind, Span};
 
 pub fn select_shape_kinds(shape_types: &[String]) -> Vec<ShapeKind> {
     let kinds: Vec<ShapeKind> = shape_types
@@ -14,11 +14,11 @@ pub fn select_shape_kinds(shape_types: &[String]) -> Vec<ShapeKind> {
     }
 }
 
-pub fn best_candidate(candidates: &[EvaluatedCandidate]) -> Option<EvaluatedCandidate> {
-    candidates.iter().cloned().max_by(compare_candidates)
+pub fn best_scored_candidate(candidates: &[ScoredCandidate]) -> Option<ScoredCandidate> {
+    candidates.iter().cloned().max_by(compare_scored_candidates)
 }
 
-pub fn compare_candidates(a: &EvaluatedCandidate, b: &EvaluatedCandidate) -> Ordering {
+pub fn compare_scored_candidates(a: &ScoredCandidate, b: &ScoredCandidate) -> Ordering {
     a.improvement
         .partial_cmp(&b.improvement)
         .unwrap_or(Ordering::Equal)
@@ -90,4 +90,14 @@ pub fn blend_channel(current: u8, source: u8, alpha: u8) -> u8 {
 
 pub fn clamp_byte(value: f64) -> u8 {
     value.clamp(0.0, 255.0) as u8
+}
+
+pub fn pack_rgb(r: u8, g: u8, b: u8) -> u32 {
+    r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+pub fn pack_rgb_pixels(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(3)
+        .map(|pixel| pack_rgb(pixel[0], pixel[1], pixel[2]))
+        .collect()
 }

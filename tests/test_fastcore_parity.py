@@ -95,6 +95,7 @@ def test_engine_stops_early_when_residual_is_saturated():
     target = np.full((24, 24, 3), 64, dtype=np.uint8)
     profile = Profile(
         name="saturated",
+        compute_backend="cpu",
         stop_at=100,
         random_samples=20,
         mutated_samples=10,

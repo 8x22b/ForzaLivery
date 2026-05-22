@@ -9,6 +9,7 @@ from pathlib import Path
 class Profile:
     name: str = "default"
     description: str = "Default profile"
+    compute_backend: str = "cpu"
     max_preview_size: int = 500
     max_resolution: int = 1200
     max_threads: int = 0  # 0 = auto (os.cpu_count())
@@ -26,6 +27,7 @@ class Profile:
         cp = configparser.ConfigParser()
         cp["profile"] = {
             "description": self.description,
+            "computeBackend": self.compute_backend,
             "maxPreviewSize": str(self.max_preview_size),
             "maxResolution": str(self.max_resolution),
             "maxThreads": str(self.max_threads),
@@ -53,6 +55,15 @@ def _parse_str_list(s: str) -> list[str]:
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
+def _parse_backend(s: str) -> str:
+    value = s.strip().lower()
+    if value == "auto":
+        return "cpu"
+    if value not in {"cpu", "gpu"}:
+        raise ValueError(f"unsupported compute backend '{s}'")
+    return value
+
+
 def load_profile(name: str, text: str) -> Profile:
     cp = configparser.ConfigParser()
     # forza-painter .ini files don't use a section header. Try parsing as-is first;
@@ -74,6 +85,8 @@ def load_profile(name: str, text: str) -> Profile:
     getint = lambda k, d: int(section.get(k, str(d)))
 
     p.description = getstr("description", p.description)
+    if "computeBackend" in section:
+        p.compute_backend = _parse_backend(section["computeBackend"])
     p.max_preview_size = getint("maxPreviewSize", p.max_preview_size)
     p.max_resolution = getint("maxResolution", p.max_resolution)
     p.max_threads = getint("maxThreads", p.max_threads)

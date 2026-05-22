@@ -80,6 +80,13 @@ pub struct EvaluatedCandidate {
     pub effective_pixels: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct ScoredCandidate {
+    pub shape: ShapeRecord,
+    pub color: [u8; 4],
+    pub improvement: f64,
+}
+
 impl ShapeKind {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -101,6 +108,16 @@ impl ShapeKind {
             Self::Rectangle => "rectangle",
             Self::RotatedRectangle => "rotated_rectangle",
             Self::Triangle => "triangle",
+        }
+    }
+}
+
+impl From<EvaluatedCandidate> for ScoredCandidate {
+    fn from(candidate: EvaluatedCandidate) -> Self {
+        Self {
+            shape: candidate.shape,
+            color: candidate.color,
+            improvement: candidate.improvement,
         }
     }
 }

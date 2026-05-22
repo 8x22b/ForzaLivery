@@ -17,6 +17,7 @@ def test_engine_reduces_rms_over_first_shapes():
     target = _make_target(32)
     profile = Profile(
         name="tiny",
+        compute_backend="cpu",
         stop_at=10,
         random_samples=40,
         mutated_samples=10,
@@ -42,6 +43,7 @@ def test_engine_stops_when_requested():
     target = _make_target(32)
     profile = Profile(
         name="tiny",
+        compute_backend="cpu",
         stop_at=100,
         random_samples=20,
         mutated_samples=5,

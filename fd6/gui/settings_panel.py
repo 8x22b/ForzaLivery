@@ -20,6 +20,11 @@ SHAPE_TYPE_CHOICES = [
     ("rotated_rectangle", "Rotated Rectangle"),
 ]
 
+BACKEND_CHOICES = [
+    ("cpu", "CPU (Recommended)"),
+    ("gpu", "GPU Prototype (Experimental)"),
+]
+
 
 class SettingsPanel(QWidget):
     """Profile picker + advanced knobs. Emits profile_changed when the user edits anything."""
@@ -53,14 +58,17 @@ class SettingsPanel(QWidget):
         self.max_resolution = QSpinBox(); self.max_resolution.setRange(100, 4096); self.max_resolution.setValue(1200)
         self.max_threads = QSpinBox(); self.max_threads.setRange(0, 64); self.max_threads.setValue(0)
         self.preview_every = QSpinBox(); self.preview_every.setRange(1, 100); self.preview_every.setValue(1)
+        self.compute_backend = QComboBox(); self.compute_backend.addItems([label for _code, label in BACKEND_CHOICES])
         form.addRow("Stop at shapes", self.stop_at)
         form.addRow("Random samples", self.random_samples)
         form.addRow("Mutated samples", self.mutated_samples)
         form.addRow("Max resolution (px)", self.max_resolution)
         form.addRow("Threads (0=auto)", self.max_threads)
+        form.addRow("Compute backend", self.compute_backend)
         form.addRow("Preview every N", self.preview_every)
         for w in (self.stop_at, self.random_samples, self.mutated_samples, self.max_resolution, self.max_threads, self.preview_every):
             w.valueChanged.connect(self._on_adv_changed)
+        self.compute_backend.currentIndexChanged.connect(self._on_adv_changed)
         layout.addWidget(adv)
 
         # Sticker mode toggle
@@ -179,14 +187,21 @@ class SettingsPanel(QWidget):
         # Mirror into advanced widgets without re-emitting per-spinbox.
         for w in (self.stop_at, self.random_samples, self.mutated_samples, self.max_resolution, self.max_threads, self.preview_every):
             w.blockSignals(True)
+        self.compute_backend.blockSignals(True)
         self.stop_at.setValue(prof.stop_at)
         self.random_samples.setValue(prof.random_samples)
         self.mutated_samples.setValue(prof.mutated_samples)
         self.max_resolution.setValue(prof.max_resolution)
         self.max_threads.setValue(prof.max_threads)
         self.preview_every.setValue(prof.preview_every)
+        backend_idx = next(
+            (index for index, (code, _label) in enumerate(BACKEND_CHOICES) if code == prof.compute_backend),
+            0,
+        )
+        self.compute_backend.setCurrentIndex(backend_idx)
         for w in (self.stop_at, self.random_samples, self.mutated_samples, self.max_resolution, self.max_threads, self.preview_every):
             w.blockSignals(False)
+        self.compute_backend.blockSignals(False)
         for code, cb in self._shape_checks.items():
             cb.blockSignals(True)
             cb.setChecked(code in prof.shape_types)
@@ -211,6 +226,7 @@ class SettingsPanel(QWidget):
         base.max_resolution = self.max_resolution.value()
         base.max_threads = self.max_threads.value()
         base.preview_every = self.preview_every.value()
+        base.compute_backend = BACKEND_CHOICES[self.compute_backend.currentIndex()][0]
         base.shape_types = [code for code, cb in self._shape_checks.items() if cb.isChecked()] or ["rotated_ellipse"]
         return base
 

@@ -1,7 +1,10 @@
 mod engine;
+mod engine_eval;
 mod engine_math;
+mod engine_search;
 mod engine_tiles;
 mod geometry;
+mod gpu;
 mod pyshape;
 mod types;
 
