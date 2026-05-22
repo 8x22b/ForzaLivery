@@ -292,14 +292,39 @@ def find_livery_group_candidates(
     module base unknown, no vtables found), returns an empty list. Callers
     MUST then fall back to the legacy locator.
     """
+    def _accept_any(group_addr: int, table_addr: int, found_count: int) -> bool:
+        return found_count == layer_count and accept_cb is not None and accept_cb(group_addr, table_addr)
+
+    candidates = find_livery_group_candidates_any(
+        proc, pid, profile, [layer_count],
+        progress_cb=progress_cb,
+        accept_cb=(_accept_any if accept_cb is not None else None),
+        status_cb=status_cb,
+    )
+    return [(group_addr, table_addr) for group_addr, table_addr, _count in candidates]
+
+
+def find_livery_group_candidates_any(
+    proc: ProcessHandle, pid: int, profile,
+    layer_counts: list[int], progress_cb=None, accept_cb=None, status_cb=None,
+) -> list[tuple[int, int, int]]:
+    """Return [(group_addr, table_addr, layer_count), ...] for RTTI candidates.
+
+    This is the multi-count variant used by the injector fallback. It resolves
+    CLiveryGroup vtables once and scans the private heap once, then filters live
+    instances by any acceptable layer count. The older single-count API is kept
+    as a wrapper for compatibility.
+    """
+    ordered_counts = list(dict.fromkeys(count for count in layer_counts if 0 < count <= 0xFFFF))
+    if not ordered_counts:
+        return []
+    wanted_counts = set(ordered_counts)
     module_base = _get_main_module_base(pid)
     if module_base is None:
         return []
 
     if status_cb:
-        status_cb("RTTI fallback: scanning game code for CLiveryGroup class signature…")
-    # Plumb progress through every MEM_IMAGE phase so the dialog doesn't
-    # freeze during the multi-minute code-section scans.
+        status_cb("RTTI fallback: scanning game code for CLiveryGroup class signature...")
     vtables = _find_clivery_group_vtables(
         proc, module_base, profile.rtti_class_name,
         progress_cb=progress_cb, status_cb=status_cb,
@@ -309,20 +334,16 @@ def find_livery_group_candidates(
     if status_cb:
         status_cb(
             f"RTTI: located {len(vtables)} CLiveryGroup vtable(s). "
-            f"Scanning game heap for live instances (progress bar will restart "
-            f"— each RTTI sub-phase runs its own pass, this is normal)…"
+            f"Scanning game heap once for {len(ordered_counts)} accepted layer count(s)..."
         )
 
-    # Heap scan — the slow part. Emit (region_index, total_regions, hits)
-    # progress here so the dialog shows real region-by-region advancement
-    # instead of sitting frozen on a coarse stage indicator.
     private_regions = [
         region for region in proc.enumerate_regions()
         if region.is_private and region.readable and region.writable
     ]
     private_regions.sort(key=lambda region: region.size, reverse=True)
 
-    candidates: list[tuple[int, int]] = []
+    candidates: list[tuple[int, int, int]] = []
     seen_groups: set[int] = set()
     total = len(private_regions)
     for ri, region in enumerate(private_regions):
@@ -336,7 +357,6 @@ def find_livery_group_candidates(
             group_addr = snapshot.base + pos
             if group_addr in seen_groups or group_addr % 8 != 0:
                 continue
-            # Read count + table pointer at the profile-defined offsets.
             count_addr = group_addr + profile.livery_count_offset
             count = _read_u32_from_snapshot(snapshot, count_addr)
             if count is None:
@@ -344,7 +364,7 @@ def find_livery_group_candidates(
             if count is None:
                 continue
             count_u16 = count & 0xFFFF
-            if count_u16 != layer_count:
+            if count_u16 not in wanted_counts:
                 continue
             table_ptr_addr = group_addr + profile.layer_table_offset
             table_addr = _read_u64_from_snapshot(snapshot, table_ptr_addr)
@@ -352,14 +372,12 @@ def find_livery_group_candidates(
                 table_addr = _read_u64(proc, table_ptr_addr)
             if not table_addr or not _is_aligned_user_ptr(table_addr):
                 continue
-            candidates.append((group_addr, table_addr))
+            candidates.append((group_addr, table_addr, count_u16))
             seen_groups.add(group_addr)
-            # Early-exit hook — if the caller validates this candidate as a
-            # confident match, stop scanning the rest of memory.
-            if accept_cb is not None and accept_cb(group_addr, table_addr):
+            if accept_cb is not None and accept_cb(group_addr, table_addr, count_u16):
                 if progress_cb:
                     progress_cb(ri + 1, total, len(candidates))
-                return [(group_addr, table_addr)]
+                return [(group_addr, table_addr, count_u16)]
         if progress_cb:
             progress_cb(ri + 1, total, len(candidates))
     return candidates

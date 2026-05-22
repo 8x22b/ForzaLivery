@@ -14,7 +14,9 @@ from fd6.inject.fh6_injector import (
     LAYER_SCALE_OFF,
     LAYER_SHAPE_ID_OFF,
     TABLE_OFF,
+    FH6Injector,
     _count_valid_layers,
+    _iter_layer_count_hits,
     _score_layer,
     _is_aligned_user_ptr,
     locate_livery_group,
@@ -141,13 +143,40 @@ def test_locate_livery_group_uses_scanned_region_for_table_pointer() -> None:
 def test_locate_livery_group_skips_unaligned_count_hits_without_table_reads() -> None:
     layer_count = 4
     heap_base = 0x3000_0000
-    unaligned_group = heap_base + 0x101
+    unaligned_group = heap_base + 0x111
     heap = bytearray(0x400)
     struct.pack_into('<H', heap, unaligned_group - heap_base + COUNT_OFF, layer_count)
     proc = FakeProcess([_region(heap_base, bytes(heap))], {heap_base: bytes(heap)})
 
     assert locate_livery_group(proc, layer_count) is None
     assert (unaligned_group + TABLE_OFF, 8) not in proc.reads
+
+
+def test_layer_count_hit_scan_checks_only_group_aligned_offsets() -> None:
+    layer_count = 4
+    heap_base = 0x3000_0000
+    aligned_group = heap_base + 0x100
+    unaligned_group = heap_base + 0x111
+    heap = bytearray(0x400)
+    struct.pack_into('<H', heap, aligned_group - heap_base + COUNT_OFF, layer_count)
+    struct.pack_into('<H', heap, unaligned_group - heap_base + COUNT_OFF, layer_count)
+
+    assert _iter_layer_count_hits(bytes(heap), heap_base, [layer_count]) == [
+        (aligned_group - heap_base + COUNT_OFF, layer_count)
+    ]
+
+
+def test_layer_count_hit_scan_uses_native_fastcore_when_available(monkeypatch) -> None:
+    calls = []
+
+    def _fake_native(data: bytes, region_base: int, count_offset: int, layer_counts: list[int]):
+        calls.append((data, region_base, count_offset, layer_counts))
+        return [(0x5A, 4)]
+
+    monkeypatch.setattr("fd6.inject.fh6_injector._native_find_livery_count_hits", _fake_native)
+
+    assert _iter_layer_count_hits(b'\x00' * 0x100, 0x3000_0000, [4]) == [(0x5A, 4)]
+    assert calls == [(b'\x00' * 0x100, 0x3000_0000, COUNT_OFF, [4])]
 
 
 def test_locate_livery_group_scans_private_regions_before_mapped_regions() -> None:
@@ -173,10 +202,36 @@ def test_locate_livery_group_scans_private_regions_before_mapped_regions() -> No
         _region(private_base, bytes(private_heap)),
     ]
     proc = FakeProcess(regions, memory)
+    progress: list[tuple[int, int, int]] = []
 
-    assert locate_livery_group(proc, layer_count) == (group_addr, table_addr)
+    assert locate_livery_group(proc, layer_count, progress_cb=lambda *args: progress.append(args)) == (
+        group_addr,
+        table_addr,
+    )
     assert proc.reads[0] == (private_base, len(private_heap))
     assert (mapped_base, len(mapped_heap)) not in proc.reads
+    assert progress[-1][1] == 1
+
+
+def test_locate_livery_group_ignores_mapped_regions() -> None:
+    layer_count = 4
+    mapped_base = 0x3400_0000
+    group_addr = mapped_base + 0x100
+    table_addr = 0x3500_0000
+    layer_addrs = [0x3600_0000 + i * 0x1000 for i in range(layer_count)]
+
+    mapped_heap = bytearray(0x400)
+    struct.pack_into('<H', mapped_heap, group_addr - mapped_base + COUNT_OFF, layer_count)
+    struct.pack_into('<Q', mapped_heap, group_addr - mapped_base + TABLE_OFF, table_addr)
+    memory = {
+        mapped_base: bytes(mapped_heap),
+        table_addr: _table(layer_addrs),
+        **{addr: _valid_layer() for addr in layer_addrs},
+    }
+    proc = FakeProcess([_region(mapped_base, bytes(mapped_heap), MEM_MAPPED)], memory)
+
+    assert locate_livery_group(proc, layer_count) is None
+    assert proc.reads == []
 
 
 def test_locate_livery_group_any_scans_region_once_for_multiple_counts() -> None:
@@ -300,3 +355,85 @@ def test_rtti_heap_scan_uses_one_pass_for_multiple_vtables(monkeypatch) -> None:
         (group_addr, table_addr)
     ]
     assert proc.reads == [(heap_base, len(heap))]
+
+
+def test_rtti_heap_scan_matches_multiple_counts_in_one_pass(monkeypatch) -> None:
+    preferred_count = 4
+    fallback_count = 8
+    heap_base = 0x4400_0000
+    preferred_group = heap_base + 0x80
+    fallback_group = heap_base + 0x180
+    preferred_table = 0x4500_0000
+    fallback_table = 0x4600_0000
+    vtable = 0x1400_0708
+    heap = bytearray(0x300)
+    struct.pack_into('<Q', heap, preferred_group - heap_base, vtable)
+    struct.pack_into('<H', heap, preferred_group - heap_base + COUNT_OFF, preferred_count)
+    struct.pack_into('<Q', heap, preferred_group - heap_base + TABLE_OFF, preferred_table)
+    struct.pack_into('<Q', heap, fallback_group - heap_base, vtable)
+    struct.pack_into('<H', heap, fallback_group - heap_base + COUNT_OFF, fallback_count)
+    struct.pack_into('<Q', heap, fallback_group - heap_base + TABLE_OFF, fallback_table)
+    proc = FakeProcess([_region(heap_base, bytes(heap))], {heap_base: bytes(heap)})
+    profile = SimpleNamespace(
+        rtti_class_name=b'.?AVCLiveryGroup@@',
+        livery_count_offset=COUNT_OFF,
+        layer_table_offset=TABLE_OFF,
+    )
+    vtable_calls = []
+    monkeypatch.setattr(rtti_locator, '_get_main_module_base', lambda _pid: 0x1400_0000)
+
+    def _fake_vtables(*args, **kwargs):
+        vtable_calls.append((args, kwargs))
+        return [vtable]
+
+    monkeypatch.setattr(rtti_locator, '_find_clivery_group_vtables', _fake_vtables)
+
+    assert rtti_locator.find_livery_group_candidates_any(
+        proc, 1234, profile, [preferred_count, fallback_count]
+    ) == [
+        (preferred_group, preferred_table, preferred_count),
+        (fallback_group, fallback_table, fallback_count),
+    ]
+    assert len(vtable_calls) == 1
+    assert proc.reads == [(heap_base, len(heap))]
+
+
+def test_injector_rtti_fallback_scans_all_counts_once_and_preserves_priority(monkeypatch) -> None:
+    preferred_count = 4
+    fallback_count = 8
+    preferred_group = 0x4700_0000
+    fallback_group = 0x4800_0000
+    preferred_table = 0x4900_0000
+    fallback_table = 0x4A00_0000
+    preferred_layers = [0x4B00_0000 + i * 0x1000 for i in range(preferred_count)]
+    fallback_layers = [0x4C00_0000 + i * 0x1000 for i in range(fallback_count)]
+    memory = {
+        preferred_table: _table(preferred_layers),
+        fallback_table: _table(fallback_layers),
+        **{addr: _valid_layer() for addr in preferred_layers + fallback_layers},
+    }
+    proc = FakeProcess([], memory)
+    injector = FH6Injector(pid=1234, profile=SimpleNamespace())
+    injector._proc = proc
+    calls = []
+
+    def _fake_rtti_any(proc_arg, pid, profile, counts, progress_cb=None, accept_cb=None, status_cb=None):
+        calls.append((proc_arg, pid, profile, counts))
+        candidates = [
+            (fallback_group, fallback_table, fallback_count),
+            (preferred_group, preferred_table, preferred_count),
+        ]
+        for candidate in candidates:
+            if accept_cb is not None and accept_cb(*candidate):
+                return [candidate]
+        return candidates
+
+    monkeypatch.setattr("fd6.inject.fh6_injector.rtti_find_candidates_any", _fake_rtti_any)
+
+    assert injector._try_rtti_locate_any([preferred_count, fallback_count]) == (
+        preferred_group,
+        preferred_table,
+        preferred_count,
+    )
+    assert len(calls) == 1
+    assert calls[0][3] == [preferred_count, fallback_count]

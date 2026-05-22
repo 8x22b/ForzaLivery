@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import ctypes
 import json
-import re
 import struct
 from ctypes import wintypes
 from pathlib import Path
@@ -39,8 +38,13 @@ from pathlib import Path
 from fd6.inject import Injector, VinylGroupHandle, InjectResult
 from fd6.inject.game_profiles import GameProfile, default_profile
 from fd6.inject.patterns_io import DEFAULT_PATTERNS_PATH, load_patterns
-from fd6.inject.rtti_locator import find_livery_group_candidates as rtti_find_candidates
-from fd6.inject.win_process import ProcessHandle, find_process_id
+from fd6.inject.rtti_locator import find_livery_group_candidates_any as rtti_find_candidates_any
+from fd6.inject.win_process import MemoryRegion, ProcessHandle, find_process_id
+
+try:
+    from fd6._fd6_fastcore import find_livery_count_hits as _native_find_livery_count_hits
+except ImportError:  # pragma: no cover - dev fallback before native extension is built.
+    _native_find_livery_count_hits = None
 
 
 PATTERNS_FILE = DEFAULT_PATTERNS_PATH
@@ -81,6 +85,7 @@ SHAPE_ID_OTHER = 101
 # 85% gives meaningful safety against false-positives while accepting
 # templates whose 5-10% of layers are partially in a transitional state.
 SPHERE_FULL_TABLE_THRESHOLD = 0.85
+MIN_LIVERY_GROUP_REGION_SIZE = TABLE_OFF + 8
 
 
 def patterns_are_populated() -> bool:
@@ -159,23 +164,32 @@ def _read_layer_pointers(proc: ProcessHandle, table_addr: int, layer_count: int)
     return [_read_u64(proc, table_addr + i * 8) for i in range(layer_count)]
 
 
-def _layer_count_patterns(layer_counts: list[int]) -> dict[bytes, int]:
-    return {struct.pack('<H', count): count for count in layer_counts}
+def _livery_heap_regions(regions: list[MemoryRegion]) -> list[MemoryRegion]:
+    candidates = (
+        r for r in regions
+        if r.is_private and r.readable and r.writable and r.size >= MIN_LIVERY_GROUP_REGION_SIZE
+    )
+    return sorted(candidates, key=lambda r: r.size, reverse=True)
 
 
-def _iter_layer_count_hits(data: bytes, patterns: dict[bytes, int]) -> list[tuple[int, int]]:
-    if len(patterns) == 1:
-        pattern, count = next(iter(patterns.items()))
-        hits: list[tuple[int, int]] = []
-        start = 0
-        while True:
-            pos = data.find(pattern, start)
-            if pos < 0:
-                return hits
+def _iter_layer_count_hits(data: bytes, region_base: int, layer_counts: list[int]) -> list[tuple[int, int]]:
+    wanted = list(dict.fromkeys(count for count in layer_counts if 0 < count <= 0xFFFF))
+    if not wanted or len(data) < 2:
+        return []
+    if _native_find_livery_count_hits is not None:
+        return [
+            (int(pos), int(count))
+            for pos, count in _native_find_livery_count_hits(data, int(region_base), COUNT_OFF, wanted)
+        ]
+
+    hits: list[tuple[int, int]] = []
+    wanted_set = set(wanted)
+    start = (COUNT_OFF - region_base) & 7
+    for pos in range(start, len(data) - 1, 8):
+        count = data[pos] | (data[pos + 1] << 8)
+        if count in wanted_set:
             hits.append((pos, count))
-            start = pos + 1
-    regex = re.compile(b'(?=(' + b'|'.join(re.escape(pattern) for pattern in patterns) + b'))')
-    return [(match.start(), patterns[match.group(1)]) for match in regex.finditer(data)]
+    return hits
 
 
 def _read_2f(proc: ProcessHandle, addr: int) -> tuple[float, float] | None:
@@ -349,14 +363,10 @@ def locate_livery_group_any(
     progress_cb=None,
     max_candidates: int = 200000,
 ) -> tuple[int, int, int] | None:
-    ordered_counts = list(dict.fromkeys(count for count in layer_counts if count > 0))
+    ordered_counts = list(dict.fromkeys(count for count in layer_counts if 0 < count <= 0xFFFF))
     if not ordered_counts:
         return None
-    patterns = _layer_count_patterns(ordered_counts)
-    all_regions = [r for r in proc.enumerate_regions() if r.readable and r.writable and not r.is_image]
-    private_regions = sorted((r for r in all_regions if r.is_private), key=lambda r: r.size, reverse=True)
-    other_regions = sorted((r for r in all_regions if not r.is_private), key=lambda r: r.size, reverse=True)
-    regions = private_regions + other_regions
+    regions = _livery_heap_regions(proc.enumerate_regions())
     total = len(regions)
     candidates = 0
     perfect: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
@@ -365,7 +375,7 @@ def locate_livery_group_any(
         if data is None:
             if progress_cb: progress_cb(i + 1, total, candidates)
             continue
-        for pos, found_count in _iter_layer_count_hits(data, patterns):
+        for pos, found_count in _iter_layer_count_hits(data, r.base, ordered_counts):
             candidates += 1
             if candidates > max_candidates:
                 if progress_cb: progress_cb(i + 1, total, candidates)
@@ -493,24 +503,46 @@ class FH6Injector(Injector):
         >= 95% loose-valid before accepting (still high enough to reject
         garbage / partially-allocated memory regions).
         """
+        result = self._try_rtti_locate_any([count_try], progress_cb=progress_cb, status_cb=status_cb)
+        if result is None:
+            return None
+        group_addr, table_addr, _found_count = result
+        return group_addr, table_addr
+
+    def _try_rtti_locate_any(
+        self,
+        layer_counts: list[int],
+        progress_cb=None,
+        status_cb=None,
+    ) -> tuple[int, int, int] | None:
+        """RTTI fallback for several acceptable layer counts in one memory pass."""
         if self._proc is None or self.pid is None:
             return None
         proc = self._proc
+        ordered_counts = list(dict.fromkeys(count for count in layer_counts if 0 < count <= 0xFFFF))
+        if not ordered_counts:
+            return None
+        preferred_count = ordered_counts[0]
 
-        def _accept(group_addr: int, table_addr: int) -> bool:
-            """Inline early-exit: stop scanning as soon as a candidate passes
-            loose 16-layer sample + 95% full-table loose validation. Saves a
-            multi-minute scan of the rest of memory once we have a winner."""
+        def _validated_full_count(table_addr: int, count_try: int) -> int | None:
             sample_n = min(count_try, 16)
             for lptr in _read_layer_pointers(proc, table_addr, sample_n):
                 if not _loose_validate_layer(proc, lptr):
-                    return False
-            valid_full = _count_loose_valid_layers(proc, table_addr, count_try)
-            return valid_full >= count_try * 0.95
+                    return None
+            return _count_loose_valid_layers(proc, table_addr, count_try)
+
+        def _accept(_group_addr: int, table_addr: int, found_count: int) -> bool:
+            """Inline early-exit: stop scanning as soon as a candidate passes
+            loose 16-layer sample + 95% full-table loose validation. Saves a
+            multi-minute scan of the rest of memory once we have a winner."""
+            if found_count != preferred_count:
+                return False
+            valid_full = _validated_full_count(table_addr, found_count)
+            return valid_full is not None and valid_full >= found_count * 0.95
 
         try:
-            candidates = rtti_find_candidates(
-                proc, self.pid, self.profile, count_try,
+            candidates = rtti_find_candidates_any(
+                proc, self.pid, self.profile, ordered_counts,
                 progress_cb=(progress_cb if progress_cb else None),
                 accept_cb=_accept,
                 status_cb=(status_cb if status_cb else None),
@@ -519,28 +551,25 @@ class FH6Injector(Injector):
             return None
         if not candidates:
             return None
-        # If accept_cb fired, candidates is a single confirmed pair.
+        # If accept_cb fired, candidates is a single confirmed preferred-count pair.
         if len(candidates) == 1:
-            return candidates[0]
+            group_addr, table_addr, found_count = candidates[0]
+            if found_count == preferred_count:
+                return group_addr, table_addr, found_count
         # Otherwise (no early accept): pick best by full-table loose validity.
-        scored: list[tuple[int, int, int]] = []
-        for group_addr, table_addr in candidates:
-            sample_n = min(count_try, 16)
-            ok = True
-            for lptr in _read_layer_pointers(proc, table_addr, sample_n):
-                if not _loose_validate_layer(proc, lptr):
-                    ok = False
-                    break
-            if not ok:
+        scored_by_count: dict[int, list[tuple[int, int, int]]] = {count: [] for count in ordered_counts}
+        for group_addr, table_addr, found_count in candidates:
+            valid_full = _validated_full_count(table_addr, found_count)
+            if valid_full is None:
                 continue
-            valid_full = _count_loose_valid_layers(proc, table_addr, count_try)
-            scored.append((valid_full, group_addr, table_addr))
-        if not scored:
-            return None
-        scored.sort(reverse=True)
-        best_valid, group_addr, table_addr = scored[0]
-        if best_valid >= count_try * 0.95:
-            return (group_addr, table_addr)
+            scored_by_count[found_count].append((valid_full, group_addr, table_addr))
+        for count_try in ordered_counts:
+            scored = scored_by_count[count_try]
+            if not scored:
+                continue
+            best_valid, group_addr, table_addr = max(scored)
+            if best_valid >= count_try * 0.95:
+                return group_addr, table_addr, count_try
         return None
 
     def find_active_vinyl_group(self, progress_cb=None, layer_count: int | None = None,
@@ -589,11 +618,7 @@ class FH6Injector(Injector):
                     "scan is running in the background and will resume the dialog "
                     "once a candidate is located."
                 )
-            for count_try in tries:
-                result = self._try_rtti_locate(count_try, progress_cb=progress_cb, status_cb=status_cb)
-                if result is not None:
-                    primary = (result[0], result[1], count_try)
-                    break
+            primary = self._try_rtti_locate_any(tries, progress_cb=progress_cb, status_cb=status_cb)
         if primary is not None:
             self._group_addr, self._table_addr, count_try = primary
             self._layer_count = count_try
