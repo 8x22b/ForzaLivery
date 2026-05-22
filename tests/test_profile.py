@@ -23,6 +23,12 @@ def test_load_profile_normalizes_auto_backend_to_cpu() -> None:
     assert loaded.compute_backend == "cpu"
 
 
+def test_load_profile_defaults_to_gpu_backend() -> None:
+    loaded = load_profile("minimal", "[profile]\nstopAt=1500\n")
+
+    assert loaded.compute_backend == "gpu"
+
+
 def test_bundled_1500_quality_presets_load() -> None:
     presets = {
         path.stem: load_profile_from_file(path)
@@ -31,11 +37,13 @@ def test_bundled_1500_quality_presets_load() -> None:
     }
 
     assert set(presets) == {
+        "1500_anime_quality",
         "1500_logo_clean",
         "1500_photo_quality",
         "1500_sharp_detail",
     }
     assert all(profile.stop_at == 1500 for profile in presets.values())
+    assert all(profile.compute_backend == "gpu" for profile in presets.values())
     assert all(profile.random_samples >= 3500 for profile in presets.values())
     assert all(profile.mutated_samples >= 800 for profile in presets.values())
     assert presets["1500_photo_quality"].shape_types == [
@@ -43,5 +51,10 @@ def test_bundled_1500_quality_presets_load() -> None:
         "ellipse",
         "circle",
     ]
+    assert presets["1500_anime_quality"].random_samples >= 5000
+    assert presets["1500_anime_quality"].mutated_samples >= 1000
+    assert {"rotated_ellipse", "ellipse", "rotated_rectangle", "triangle"}.issubset(
+        presets["1500_anime_quality"].shape_types
+    )
     assert "rotated_rectangle" in presets["1500_sharp_detail"].shape_types
     assert "triangle" in presets["1500_logo_clean"].shape_types

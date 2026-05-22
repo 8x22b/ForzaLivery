@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         self._thread: QThread | None = None
         self._current_path: Path | None = None
         self._current_profile: Profile | None = None
+        self._last_source_path: Path | None = None
         self._last_finished_json: Path | None = None  # tracks most recent completed run for Download button
         self._loaded_json_path: Path | None = None    # JSON loaded via Upload JSON (ready to inject)
         self._stop_requested = False
@@ -386,29 +387,43 @@ class MainWindow(QMainWindow):
         self.settings_panel.inject_btn.setToolTip(tip)
 
     def _on_files_selected(self, paths: list[Path]) -> None:
+        if not paths:
+            return
+        self.queue.clear(keep_running=True)
+        self._last_source_path = paths[0]
         for p in paths:
             self.queue.add(p)
-        if paths:
-            self.preview.set_queued_source(paths[0], len(paths))
-            self.statusBar().showMessage(f"Queued {len(paths)} image(s). Click Start to generate.", 5000)
+        self.preview.set_queued_source(paths[0], len(paths))
+        self.statusBar().showMessage(f"Queued {len(paths)} image(s). Click Start to generate.", 5000)
+
+    def _take_next_generation_path(self) -> Path | None:
+        next_path = self.queue.pop_next_queued()
+        if next_path is not None:
+            return next_path
+        if self._last_source_path is None:
+            return None
+        if not self.queue.requeue(self._last_source_path):
+            return None
+        return self.queue.pop_next_queued()
 
     def _start_next(self) -> None:
         if self._worker is not None:
             return  # already running
-        next_path = self.queue.pop_next_queued()
+        next_path = self._take_next_generation_path()
         if next_path is None:
             self.statusBar().showMessage("Nothing queued.")
             return
         profile = self.settings_panel.build_profile()
         self._current_path = next_path
+        self._last_source_path = next_path
         self._current_profile = profile
         self._stop_requested = False
         self.preview.set_source(next_path)
         self.queue.set_status(next_path, "running")
 
         # Pull sticker-mode (transparent-background) toggle from settings panel.
-        # When ON (default), we composite transparent areas onto white before generation.
-        # When OFF, transparent areas remain transparent and don't get shapes.
+        # When ON, transparent areas are composited onto white before generation.
+        # When OFF (default), transparent areas stay transparent and don't get shapes.
         add_white_bg = self.settings_panel.sticker_mode_cb.isChecked()
         self._worker = GenerationWorker(next_path, profile, sticker_mode=not add_white_bg)
         self._thread = QThread(self)
@@ -416,12 +431,21 @@ class MainWindow(QMainWindow):
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self.preview.on_progress)
         self._worker.preview.connect(self.preview.on_preview)
+        self._worker.backend_ready.connect(self._on_generation_backend_ready)
         self._worker.checkpoint_written.connect(lambda p: self.statusBar().showMessage(f"Checkpoint: {p}", 4000))
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._thread.start()
         self.settings_panel.set_running(True)
         self.statusBar().showMessage(f"Generating: {next_path.name}")
+
+    def _on_generation_backend_ready(self, backend: str) -> None:
+        label = "GPU" if backend == "gpu" else "CPU"
+        requested = self._current_profile.compute_backend if self._current_profile is not None else ""
+        if backend != requested and requested == "gpu":
+            self.statusBar().showMessage("Generation backend: CPU (GPU unavailable, fallback active)", 6000)
+            return
+        self.statusBar().showMessage(f"Generation backend: {label}", 4000)
 
     def _on_finished(self, out_path: str) -> None:
         was_stopped = self._stop_requested

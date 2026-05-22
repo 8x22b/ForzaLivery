@@ -9,7 +9,7 @@ from pathlib import Path
 class Profile:
     name: str = "default"
     description: str = "Default profile"
-    compute_backend: str = "cpu"
+    compute_backend: str = "gpu"
     max_preview_size: int = 500
     max_resolution: int = 1200
     max_threads: int = 0  # 0 = auto (os.cpu_count())

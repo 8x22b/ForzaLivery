@@ -21,8 +21,8 @@ SHAPE_TYPE_CHOICES = [
 ]
 
 BACKEND_CHOICES = [
-    ("cpu", "CPU (Recommended)"),
-    ("gpu", "GPU Prototype (Experimental)"),
+    ("gpu", "GPU Prototype (Default, Experimental)"),
+    ("cpu", "CPU"),
 ]
 
 

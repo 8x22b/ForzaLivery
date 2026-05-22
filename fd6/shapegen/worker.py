@@ -16,6 +16,7 @@ class GenerationWorker(QObject):
 
     progress = Signal(int, int, float)  # shape_count, total, rms
     preview = Signal(object)            # np.ndarray (H,W,3) uint8
+    backend_ready = Signal(str)         # "gpu" or "cpu" after fastcore initializes
     finished = Signal(str)              # final json output path
     error = Signal(str)
     checkpoint_written = Signal(str)    # checkpoint json path
@@ -29,6 +30,13 @@ class GenerationWorker(QObject):
         self._engine: Engine | None = None
         self._paused = False
         self._stop_requested = False
+
+    @staticmethod
+    def _save_preview_png(canvas: np.ndarray, path: Path) -> None:
+        if canvas.ndim != 3 or canvas.shape[2] not in (3, 4):
+            raise ValueError("preview canvas must be HxWx3 or HxWx4 uint8")
+        arr = canvas.astype(np.uint8, copy=False)
+        Image.fromarray(arr, "RGBA" if arr.shape[2] == 4 else "RGB").save(path)
 
     def stop(self) -> None:
         self._stop_requested = True
@@ -83,10 +91,12 @@ class GenerationWorker(QObject):
             target = np.asarray(img, dtype=np.uint8)
 
             self._engine = Engine(target, EngineConfig(profile=self.profile), alpha_mask=alpha_mask)
+            self.backend_ready.emit(str(getattr(self._engine, "backend", "cpu")))
             if self._stop_requested:
                 self._engine.request_stop()
             stem = self.image_path.stem
             final_path = self.output_dir / f"{stem}.json"
+            preview_path = self.output_dir / f"{stem}.png"
 
             for event in self._engine.run():
                 if event.kind == "shape_committed":
@@ -108,6 +118,9 @@ class GenerationWorker(QObject):
                     self.error.emit(event.message)
                     return
                 elif event.kind == "done":
+                    if event.canvas is not None:
+                        self.preview.emit(event.canvas)
+                        self._save_preview_png(event.canvas, preview_path)
                     doc = FD6Document.from_engine(
                         source_image=self.image_path.name,
                         image_size=(target.shape[1], target.shape[0]),

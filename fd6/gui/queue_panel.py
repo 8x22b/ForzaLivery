@@ -130,6 +130,16 @@ class QueuePanel(QWidget):
                 return it.path
         return None
 
+    def requeue(self, path: Path) -> bool:
+        idx = self._index_of(path)
+        if idx < 0:
+            self.add(path)
+            return True
+        if self._items[idx].status == "running":
+            return False
+        self.set_status(path, "queued")
+        return True
+
     def remove(self, path: Path) -> bool:
         """Remove an item by path. Refuses to remove a `running` item — caller
         should stop the worker first. Returns True if removed."""
@@ -141,6 +151,16 @@ class QueuePanel(QWidget):
         self.list.takeItem(idx)
         self._items.pop(idx)
         return True
+
+    def clear(self, *, keep_running: bool = True) -> None:
+        i = 0
+        while i < len(self._items):
+            if keep_running and self._items[i].status == "running":
+                i += 1
+                continue
+            self.list.takeItem(i)
+            self._items.pop(i)
+        self.cleared.emit()
 
     # ------------------------------------------------------- internals
 

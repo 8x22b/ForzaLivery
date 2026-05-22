@@ -17,3 +17,13 @@ def test_add_white_background_is_off_by_default() -> None:
     finally:
         panel.deleteLater()
         app.processEvents()
+
+
+def test_gpu_backend_is_selected_by_default() -> None:
+    app = QApplication.instance() or QApplication([])
+    panel = SettingsPanel()
+    try:
+        assert panel.build_profile().compute_backend == "gpu"
+    finally:
+        panel.deleteLater()
+        app.processEvents()
