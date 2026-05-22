@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from fd6.shapegen.profile import Profile, load_profile
+from fd6.shapegen.profile import Profile, list_bundled_profiles, load_profile, load_profile_from_file
 
 
 def test_profile_roundtrip_preserves_compute_backend() -> None:
@@ -21,3 +21,27 @@ def test_load_profile_rejects_unknown_compute_backend() -> None:
 def test_load_profile_normalizes_auto_backend_to_cpu() -> None:
     loaded = load_profile("legacy", "[profile]\ncomputeBackend=auto\n")
     assert loaded.compute_backend == "cpu"
+
+
+def test_bundled_1500_quality_presets_load() -> None:
+    presets = {
+        path.stem: load_profile_from_file(path)
+        for path in list_bundled_profiles()
+        if path.stem.startswith("1500_")
+    }
+
+    assert set(presets) == {
+        "1500_logo_clean",
+        "1500_photo_quality",
+        "1500_sharp_detail",
+    }
+    assert all(profile.stop_at == 1500 for profile in presets.values())
+    assert all(profile.random_samples >= 3500 for profile in presets.values())
+    assert all(profile.mutated_samples >= 800 for profile in presets.values())
+    assert presets["1500_photo_quality"].shape_types == [
+        "rotated_ellipse",
+        "ellipse",
+        "circle",
+    ]
+    assert "rotated_rectangle" in presets["1500_sharp_detail"].shape_types
+    assert "triangle" in presets["1500_logo_clean"].shape_types
