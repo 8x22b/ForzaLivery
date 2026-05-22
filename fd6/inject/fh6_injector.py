@@ -61,6 +61,9 @@ LAYER_ROT_OFF = 0x50      # f32: rotation degrees
 LAYER_COLOR_OFF = 0x74    # 4 bytes: R, G, B, alpha (alpha must be 0 or 255)
 LAYER_MASK_OFF = 0x78     # u8: mask flag (0 or 1)
 LAYER_SHAPE_ID_OFF = 0x7A # u8: shape type id (102 = ellipse, 101 = other)
+LAYER_READ_START = LAYER_POS_OFF
+LAYER_READ_END = LAYER_SHAPE_ID_OFF + 1
+LAYER_READ_SIZE = LAYER_READ_END - LAYER_READ_START
 
 # Scale divisors (per bvzrays)
 SCALE_DIVISOR_ELLIPSE = 63.0
@@ -136,9 +139,40 @@ def _read_u64(proc: ProcessHandle, addr: int) -> int:
     return struct.unpack('<Q', b)[0] if b and len(b) == 8 else 0
 
 
+def _read_u64_from_region(data: bytes, region_base: int, addr: int) -> int | None:
+    offset = addr - region_base
+    if offset < 0 or offset + 8 > len(data):
+        return None
+    return struct.unpack_from('<Q', data, offset)[0]
+
+
+def _read_layer_pointers(proc: ProcessHandle, table_addr: int, layer_count: int) -> list[int]:
+    size = layer_count * 8
+    data = proc.try_read(table_addr, size)
+    if data and len(data) == size:
+        return [item[0] for item in struct.iter_unpack('<Q', data)]
+    return [_read_u64(proc, table_addr + i * 8) for i in range(layer_count)]
+
+
 def _read_2f(proc: ProcessHandle, addr: int) -> tuple[float, float] | None:
     b = proc.try_read(addr, 8)
     return struct.unpack('<2f', b) if b and len(b) == 8 else None
+
+
+def _read_layer_window(proc: ProcessHandle, lptr: int) -> bytes | None:
+    data = proc.try_read(lptr + LAYER_READ_START, LAYER_READ_SIZE)
+    if data and len(data) == LAYER_READ_SIZE:
+        return data
+    return None
+
+
+def _layer_slice(data: bytes, field_offset: int, size: int) -> bytes:
+    start = field_offset - LAYER_READ_START
+    return data[start:start + size]
+
+
+def _read_2f_from_layer(data: bytes, field_offset: int) -> tuple[float, float]:
+    return struct.unpack('<2f', _layer_slice(data, field_offset, 8))
 
 
 def _score_layer(proc: ProcessHandle, lptr: int) -> int:
@@ -151,24 +185,51 @@ def _score_layer(proc: ProcessHandle, lptr: int) -> int:
     """
     if not _is_user_ptr(lptr):
         return 0
+    data = _read_layer_window(proc, lptr)
+    if data is not None:
+        return _score_layer_window(data)
+    return _score_layer_by_fields(proc, lptr)
+
+
+def _score_layer_window(data: bytes) -> int:
     score = 0
     # Position: must be finite floats, plausible canvas range
-    pos = _read_2f(proc, lptr + LAYER_POS_OFF)
+    pos = _read_2f_from_layer(data, LAYER_POS_OFF)
     if pos and all(_is_finite_float(v) and -8192.0 <= v <= 8192.0 for v in pos):
         score += 1
     # Scale: must be finite floats, strictly positive, plausible range
-    scale = _read_2f(proc, lptr + LAYER_SCALE_OFF)
+    scale = _read_2f_from_layer(data, LAYER_SCALE_OFF)
     if scale and all(_is_finite_float(v) and 0.0 < abs(v) <= 64.0 for v in scale):
         score += 1
     # Color: just must be readable (any 4 bytes — even all-zero is valid for unset)
-    color = proc.try_read(lptr + LAYER_COLOR_OFF, 4)
+    color = _layer_slice(data, LAYER_COLOR_OFF, 4)
     if color and len(color) == 4:
         score += 1
     # Shape ID: must be a known FH6 shape id
-    shape = proc.try_read(lptr + LAYER_SHAPE_ID_OFF, 1)
+    shape = _layer_slice(data, LAYER_SHAPE_ID_OFF, 1)
     if shape and shape[0] in (101, 102):
         score += 1
     # Mask: must be 0 or 1
+    mask = _layer_slice(data, LAYER_MASK_OFF, 1)
+    if mask and mask[0] in (0, 1):
+        score += 1
+    return score
+
+
+def _score_layer_by_fields(proc: ProcessHandle, lptr: int) -> int:
+    score = 0
+    pos = _read_2f(proc, lptr + LAYER_POS_OFF)
+    if pos and all(_is_finite_float(v) and -8192.0 <= v <= 8192.0 for v in pos):
+        score += 1
+    scale = _read_2f(proc, lptr + LAYER_SCALE_OFF)
+    if scale and all(_is_finite_float(v) and 0.0 < abs(v) <= 64.0 for v in scale):
+        score += 1
+    color = proc.try_read(lptr + LAYER_COLOR_OFF, 4)
+    if color and len(color) == 4:
+        score += 1
+    shape = proc.try_read(lptr + LAYER_SHAPE_ID_OFF, 1)
+    if shape and shape[0] in (101, 102):
+        score += 1
     mask = proc.try_read(lptr + LAYER_MASK_OFF, 1)
     if mask and mask[0] in (0, 1):
         score += 1
@@ -196,13 +257,32 @@ def _loose_validate_layer(proc: ProcessHandle, lptr: int) -> bool:
     """
     if not _is_user_ptr(lptr):
         return False
+    data = _read_layer_window(proc, lptr)
+    if data is not None:
+        return _loose_validate_layer_window(data)
+    return _loose_validate_layer_by_fields(proc, lptr)
+
+
+def _loose_validate_layer_window(data: bytes) -> bool:
+    pos = _read_2f_from_layer(data, LAYER_POS_OFF)
+    if pos is None or not all(_is_finite_float(v) for v in pos):
+        return False
+    scale = _read_2f_from_layer(data, LAYER_SCALE_OFF)
+    if scale is None or not all(_is_finite_float(v) for v in scale):
+        return False
+    # Color bytes must exist (any byte values are fine; the game stores arbitrary RGBA)
+    if len(_layer_slice(data, LAYER_COLOR_OFF, 4)) != 4:
+        return False
+    return True
+
+
+def _loose_validate_layer_by_fields(proc: ProcessHandle, lptr: int) -> bool:
     pos = _read_2f(proc, lptr + LAYER_POS_OFF)
     if pos is None or not all(_is_finite_float(v) for v in pos):
         return False
     scale = _read_2f(proc, lptr + LAYER_SCALE_OFF)
     if scale is None or not all(_is_finite_float(v) for v in scale):
         return False
-    # Color bytes must exist (any byte values are fine; the game stores arbitrary RGBA)
     if proc.try_read(lptr + LAYER_COLOR_OFF, 4) is None:
         return False
     return True
@@ -211,8 +291,7 @@ def _loose_validate_layer(proc: ProcessHandle, lptr: int) -> bool:
 def _count_loose_valid_layers(proc: ProcessHandle, table_addr: int, layer_count: int) -> int:
     """Like _count_valid_layers but uses the loose check — for RTTI-confirmed groups."""
     valid = 0
-    for k in range(layer_count):
-        lptr = _read_u64(proc, table_addr + k * 8)
+    for lptr in _read_layer_pointers(proc, table_addr, layer_count):
         if _loose_validate_layer(proc, lptr):
             valid += 1
     return valid
@@ -258,14 +337,15 @@ def locate_livery_group(
             group_addr = count_addr - COUNT_OFF
             if group_addr < r.base:
                 continue
-            table_addr = _read_u64(proc, group_addr + TABLE_OFF)
+            table_addr = _read_u64_from_region(data, r.base, group_addr + TABLE_OFF)
+            if table_addr is None:
+                table_addr = _read_u64(proc, group_addr + TABLE_OFF)
             if not _is_user_ptr(table_addr):
                 continue
             # STRICT: require ALL 16 sampled layers to score 5/5.
             ok = True
             sample_n = min(layer_count, 16)
-            for k in range(sample_n):
-                lptr = _read_u64(proc, table_addr + k * 8)
+            for lptr in _read_layer_pointers(proc, table_addr, sample_n):
                 if _score_layer(proc, lptr) < 5:
                     ok = False
                     break
@@ -320,8 +400,7 @@ def _pick_best_perfect(
 def _count_valid_layers(proc: ProcessHandle, table_addr: int, layer_count: int) -> int:
     """Walk the entire layer_table and count how many pointers resolve to 5/5 layers."""
     valid = 0
-    for k in range(layer_count):
-        lptr = _read_u64(proc, table_addr + k * 8)
+    for lptr in _read_layer_pointers(proc, table_addr, layer_count):
         if _score_layer(proc, lptr) >= 5:
             valid += 1
     return valid
@@ -399,8 +478,7 @@ class FH6Injector(Injector):
             loose 16-layer sample + 95% full-table loose validation. Saves a
             multi-minute scan of the rest of memory once we have a winner."""
             sample_n = min(count_try, 16)
-            for k in range(sample_n):
-                lptr = _read_u64(proc, table_addr + k * 8)
+            for lptr in _read_layer_pointers(proc, table_addr, sample_n):
                 if not _loose_validate_layer(proc, lptr):
                     return False
             valid_full = _count_loose_valid_layers(proc, table_addr, count_try)
@@ -425,8 +503,7 @@ class FH6Injector(Injector):
         for group_addr, table_addr in candidates:
             sample_n = min(count_try, 16)
             ok = True
-            for k in range(sample_n):
-                lptr = _read_u64(proc, table_addr + k * 8)
+            for lptr in _read_layer_pointers(proc, table_addr, sample_n):
                 if not _loose_validate_layer(proc, lptr):
                     ok = False
                     break
@@ -503,14 +580,7 @@ class FH6Injector(Injector):
                 # calls back-to-back, which Windows happily labelled "Not
                 # Responding" — same outcome, but in a fraction of the time and
                 # without the visible freeze.
-                table_bytes = self._proc.try_read(self._table_addr, count_try * 8)
-                if table_bytes and len(table_bytes) == count_try * 8:
-                    addrs = list(struct.unpack(f"<{count_try}Q", table_bytes))
-                else:
-                    # Fallback: per-pointer read if the bulk read was short
-                    # (e.g. table straddles an unreadable page). Rare.
-                    addrs = [_read_u64(self._proc, self._table_addr + i * 8)
-                             for i in range(count_try)]
+                addrs = _read_layer_pointers(self._proc, self._table_addr, count_try)
                 if status_cb:
                     status_cb(
                         f"Located vinyl group with {count_try} layer slots. "

@@ -42,8 +42,15 @@ from __future__ import annotations
 import ctypes
 import struct
 from ctypes import wintypes
+from dataclasses import dataclass
 
-from fd6.inject.win_process import ProcessHandle, MEM_IMAGE
+from fd6.inject.win_process import ProcessHandle
+
+
+@dataclass(frozen=True)
+class _MemorySnapshot:
+    base: int
+    data: bytes
 
 
 def _is_user_ptr(val: int) -> bool:
@@ -63,6 +70,41 @@ def _read_u32(proc: ProcessHandle, addr: int) -> int | None:
 def _read_u64(proc: ProcessHandle, addr: int) -> int | None:
     b = proc.try_read(addr, 8)
     return struct.unpack('<Q', b)[0] if b and len(b) == 8 else None
+
+
+def _read_snapshots(proc: ProcessHandle, *, image: bool) -> list[_MemorySnapshot]:
+    snapshots: list[_MemorySnapshot] = []
+    for region in proc.enumerate_regions():
+        if image and not (region.is_image and region.readable):
+            continue
+        if not image and not (region.is_private and region.readable and region.writable):
+            continue
+        data = proc.try_read(region.base, region.size)
+        if data is not None:
+            snapshots.append(_MemorySnapshot(region.base, data))
+    return snapshots
+
+
+def _read_u8_from_snapshots(snapshots: list[_MemorySnapshot], addr: int) -> int | None:
+    for snapshot in snapshots:
+        offset = addr - snapshot.base
+        if 0 <= offset < len(snapshot.data):
+            return snapshot.data[offset]
+    return None
+
+
+def _read_u32_from_snapshot(snapshot: _MemorySnapshot, addr: int) -> int | None:
+    offset = addr - snapshot.base
+    if offset < 0 or offset + 4 > len(snapshot.data):
+        return None
+    return struct.unpack_from('<I', snapshot.data, offset)[0]
+
+
+def _read_u64_from_snapshot(snapshot: _MemorySnapshot, addr: int) -> int | None:
+    offset = addr - snapshot.base
+    if offset < 0 or offset + 8 > len(snapshot.data):
+        return None
+    return struct.unpack_from('<Q', snapshot.data, offset)[0]
 
 
 def _get_main_module_base(pid: int) -> int | None:
@@ -113,25 +155,38 @@ def _find_pattern_in_image(proc: ProcessHandle, pattern: bytes,
     Emits progress on every region read so the inject dialog doesn't freeze
     during the multi-minute code-section scans.
     """
+    return _find_pattern_in_snapshots(
+        _read_snapshots(proc, image=True),
+        pattern,
+        alignment=alignment,
+        stop_after=stop_after,
+        progress_cb=progress_cb,
+    )
+
+
+def _find_pattern_in_snapshots(
+    snapshots: list[_MemorySnapshot],
+    pattern: bytes,
+    alignment: int = 1,
+    stop_after: int | None = None,
+    progress_cb=None,
+) -> list[int]:
     matches: list[int] = []
-    image_regions = [r for r in proc.enumerate_regions() if r.is_image and r.readable]
-    total = len(image_regions) or 1
-    for i, r in enumerate(image_regions):
-        data = proc.try_read(r.base, r.size)
-        if data is not None:
-            start = 0
-            while True:
-                pos = data.find(pattern, start)
-                if pos < 0:
-                    break
-                addr = r.base + pos
-                if alignment <= 1 or addr % alignment == 0:
-                    matches.append(addr)
-                    if stop_after is not None and len(matches) >= stop_after:
-                        if progress_cb:
-                            progress_cb(i + 1, total, len(matches))
-                        return matches
-                start = pos + 1
+    total = len(snapshots) or 1
+    for i, snapshot in enumerate(snapshots):
+        start = 0
+        while True:
+            pos = snapshot.data.find(pattern, start)
+            if pos < 0:
+                break
+            addr = snapshot.base + pos
+            if alignment <= 1 or addr % alignment == 0:
+                matches.append(addr)
+                if stop_after is not None and len(matches) >= stop_after:
+                    if progress_cb:
+                        progress_cb(i + 1, total, len(matches))
+                    return matches
+            start = pos + 1
         if progress_cb:
             progress_cb(i + 1, total, len(matches))
     return matches
@@ -148,11 +203,13 @@ def _find_clivery_group_vtables(proc: ProcessHandle, module_base: int,
     Each MEM_IMAGE sub-scan emits progress via `progress_cb(scanned, total, 0)`
     so the inject dialog doesn't sit frozen during this multi-minute phase.
     """
+    image_snapshots = _read_snapshots(proc, image=True)
+
     # Step 1: locate the RTTI class-name string.
     if status_cb:
         status_cb("RTTI phase 1/3 — searching code section for CLiveryGroup class name (progress bar restarts per phase, this is normal)…")
-    name_hits = _find_pattern_in_image(
-        proc, rtti_class_name, stop_after=1, progress_cb=progress_cb,
+    name_hits = _find_pattern_in_snapshots(
+        image_snapshots, rtti_class_name, stop_after=1, progress_cb=progress_cb,
     )
     if not name_hits:
         return []
@@ -169,10 +226,10 @@ def _find_clivery_group_vtables(proc: ProcessHandle, module_base: int,
         return []
     rva_pattern = struct.pack('<I', descriptor_rva)
     col_addrs: list[int] = []
-    for hit in _find_pattern_in_image(proc, rva_pattern, alignment=4,
-                                      progress_cb=progress_cb):
+    for hit in _find_pattern_in_snapshots(image_snapshots, rva_pattern, alignment=4,
+                                          progress_cb=progress_cb):
         col_addr = hit - 0x0C
-        sig = _read_u8(proc, col_addr)
+        sig = _read_u8_from_snapshots(image_snapshots, col_addr)
         if sig == 1:
             col_addrs.append(col_addr)
     col_addrs = sorted(set(col_addrs))
@@ -185,8 +242,8 @@ def _find_clivery_group_vtables(proc: ProcessHandle, module_base: int,
     vtables: list[int] = []
     for col_addr in col_addrs:
         ptr_pattern = struct.pack('<Q', col_addr)
-        for hit in _find_pattern_in_image(proc, ptr_pattern, alignment=8,
-                                          progress_cb=progress_cb):
+        for hit in _find_pattern_in_snapshots(image_snapshots, ptr_pattern, alignment=8,
+                                              progress_cb=progress_cb):
             vtables.append(hit + 8)
     return sorted(set(vtables))
 
@@ -237,10 +294,10 @@ def find_livery_group_candidates(
     # progress here so the dialog shows real region-by-region advancement
     # instead of sitting frozen on a coarse stage indicator.
     private_regions = [
-        r for r in proc.enumerate_regions()
-        if r.is_private and r.readable and r.writable
+        region for region in proc.enumerate_regions()
+        if region.is_private and region.readable and region.writable
     ]
-    private_regions.sort(key=lambda r: r.size, reverse=True)
+    private_regions.sort(key=lambda region: region.size, reverse=True)
 
     candidates: list[tuple[int, int]] = []
     seen_groups: set[int] = set()
@@ -251,25 +308,32 @@ def find_livery_group_candidates(
             if progress_cb:
                 progress_cb(ri + 1, total, len(candidates))
             continue
+        snapshot = _MemorySnapshot(region.base, data)
         for vtable in vtables:
             pat = struct.pack('<Q', vtable)
             start = 0
             while True:
-                pos = data.find(pat, start)
+                pos = snapshot.data.find(pat, start)
                 if pos < 0:
                     break
                 start = pos + 8
-                group_addr = region.base + pos
+                group_addr = snapshot.base + pos
                 if group_addr in seen_groups:
                     continue
                 # Read count + table pointer at the profile-defined offsets.
-                count = _read_u32(proc, group_addr + profile.livery_count_offset)
+                count_addr = group_addr + profile.livery_count_offset
+                count = _read_u32_from_snapshot(snapshot, count_addr)
+                if count is None:
+                    count = _read_u32(proc, count_addr)
                 if count is None:
                     continue
                 count_u16 = count & 0xFFFF
                 if count_u16 != layer_count:
                     continue
-                table_addr = _read_u64(proc, group_addr + profile.layer_table_offset)
+                table_ptr_addr = group_addr + profile.layer_table_offset
+                table_addr = _read_u64_from_snapshot(snapshot, table_ptr_addr)
+                if table_addr is None:
+                    table_addr = _read_u64(proc, table_ptr_addr)
                 if not table_addr or not _is_user_ptr(table_addr):
                     continue
                 candidates.append((group_addr, table_addr))
