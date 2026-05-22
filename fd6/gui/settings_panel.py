@@ -75,11 +75,10 @@ class SettingsPanel(QWidget):
         sticker_group = QGroupBox("Image options", self)
         sg_layout = QVBoxLayout(sticker_group)
         self.sticker_mode_cb = QCheckBox("Add white background to transparent images", sticker_group)
-        self.sticker_mode_cb.setChecked(True)  # ON = current default behavior (composite onto white)
+        self.sticker_mode_cb.setChecked(False)
         self.sticker_mode_cb.setToolTip(
-            "ON  (default): transparent PNG areas are flattened to white before generation. "
-            "Recommended for normal images.\n"
-            "OFF (sticker mode): transparent areas stay transparent — shapes are only placed "
+            "ON: transparent PNG areas are flattened to white before generation.\n"
+            "OFF (default): transparent areas stay transparent - shapes are only placed "
             "in opaque regions. Use for stickers / logos where you want a transparent backdrop."
         )
         sg_layout.addWidget(self.sticker_mode_cb)
@@ -131,9 +130,9 @@ class SettingsPanel(QWidget):
         self.fast_scan_cb = QCheckBox("Fast memory scan", self)
         self.fast_scan_cb.setChecked(True)
         self.fast_scan_cb.setToolTip(
-            "ON: scan large writable regions and prioritize the usual mid-ranked hit range. "
-            "Much faster when the active vinyl group lives around regions 150-200. "
-            "OFF: full reliable scan, including all small regions."
+            "ON: scan every writable region, but prioritize the usual mid-ranked hit range "
+            "around regions 150-300 and defer the fattest low-probability regions. "
+            "OFF: conservative full scan order."
         )
         layout.addWidget(self.fast_scan_cb)
 

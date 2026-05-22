@@ -39,7 +39,7 @@ from pathlib import Path
 from fd6.inject import Injector, VinylGroupHandle, InjectResult
 from fd6.inject.game_profiles import GameProfile, default_profile
 from fd6.inject.patterns_io import DEFAULT_PATTERNS_PATH, load_patterns
-from fd6.inject.region_order import prioritize_region_band
+from fd6.inject.region_order import split_priority_band
 from fd6.inject.rtti_locator import find_livery_group_candidates_any as rtti_find_candidates_any
 from fd6.inject.win_process import MemoryRegion, ProcessHandle, find_process_id
 
@@ -91,8 +91,8 @@ MIN_LIVERY_GROUP_REGION_SIZE = TABLE_OFF + 8
 LIVERY_SCAN_BLOCK_SIZE = 8 * 1024 * 1024
 LIVERY_DEFERRED_REGION_SIZE = 64 * 1024 * 1024
 LIVERY_FAST_MIN_REGION_SIZE = 1 * 1024 * 1024
-LIVERY_FAST_PRIORITY_START_INDEX = 120
-LIVERY_FAST_PRIORITY_END_INDEX = 240
+LIVERY_FAST_PRIORITY_START_INDEX = 140
+LIVERY_FAST_PRIORITY_END_INDEX = 320
 _LIVERY_GROUP_CACHE: dict[tuple[int, str], tuple[int, int, int]] = {}
 
 
@@ -183,13 +183,16 @@ def _livery_heap_regions(regions: list[MemoryRegion], fast_scan: bool = False) -
         )
     ]
     if fast_scan:
-        likely = [r for r in candidates if r.size >= LIVERY_FAST_MIN_REGION_SIZE]
-        ranked = sorted(likely, key=lambda r: (-r.size, not r.is_private))
-        return prioritize_region_band(
-            ranked,
+        large = [r for r in candidates if r.size >= LIVERY_FAST_MIN_REGION_SIZE]
+        small = [r for r in candidates if r.size < LIVERY_FAST_MIN_REGION_SIZE]
+        ranked_large = sorted(large, key=lambda r: (-r.size, not r.is_private))
+        priority, fattest, remaining_large = split_priority_band(
+            ranked_large,
             LIVERY_FAST_PRIORITY_START_INDEX,
             LIVERY_FAST_PRIORITY_END_INDEX,
         )
+        middle = sorted(small, key=lambda r: (not r.is_private, r.size))
+        return priority + middle + remaining_large + fattest
     return sorted(
         candidates,
         key=lambda r: (
@@ -597,7 +600,7 @@ class FH6Injector(Injector):
         if cached is None:
             return None
         group_addr, table_addr, cached_count = cached
-        if cached_count != layer_counts[0]:
+        if cached_count not in layer_counts:
             return None
         if _validate_cached_group(self._proc, group_addr, table_addr, cached_count):
             return cached
@@ -735,7 +738,7 @@ class FH6Injector(Injector):
             if status_cb:
                 if fast_scan:
                     status_cb(
-                        "Fast scan found no matching group in likely regions. "
+                        "Fast scan found no matching group in the prioritized pass. "
                         "Trying the RTTI fallback in fast mode. If this still fails, "
                         "disable Fast scan and run the full memory pass."
                     )
