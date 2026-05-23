@@ -8,7 +8,13 @@ use crate::types::{EvaluatedCandidate, ShapeRecord, Span};
 
 impl FastCoreEngine {
     pub(crate) fn evaluate_record(&self, shape: ShapeRecord) -> Option<EvaluatedCandidate> {
-        self.evaluate_record_inner(shape, None, &SearchOptions::default_scoring().alpha_values)
+        let options = SearchOptions::default_scoring();
+        self.evaluate_record_inner(
+            shape,
+            None,
+            &options.alpha_values,
+            options.effective_overpaint_penalty(),
+        )
     }
 
     pub(crate) fn evaluate_record_for_search(
@@ -16,7 +22,12 @@ impl FastCoreEngine {
         shape: ShapeRecord,
         options: &SearchOptions,
     ) -> Option<EvaluatedCandidate> {
-        self.evaluate_record_inner(shape, None, &options.alpha_values)
+        self.evaluate_record_inner(
+            shape,
+            None,
+            &options.alpha_values,
+            options.effective_overpaint_penalty(),
+        )
     }
 
     pub(crate) fn evaluate_record_with_color(
@@ -24,7 +35,13 @@ impl FastCoreEngine {
         shape: ShapeRecord,
         color: [u8; 4],
     ) -> Option<EvaluatedCandidate> {
-        self.evaluate_record_inner(shape, Some(color), &SearchOptions::default_scoring().alpha_values)
+        let options = SearchOptions::default_scoring();
+        self.evaluate_record_inner(
+            shape,
+            Some(color),
+            &options.alpha_values,
+            options.effective_overpaint_penalty(),
+        )
     }
 
     fn evaluate_record_inner(
@@ -32,6 +49,7 @@ impl FastCoreEngine {
         shape: ShapeRecord,
         forced_color: Option<[u8; 4]>,
         alpha_values: &[u8],
+        overpaint_penalty: f64,
     ) -> Option<EvaluatedCandidate> {
         let (spans, bbox) = rasterize_shape(&shape, self.width, self.height);
         if spans.is_empty() {
@@ -52,7 +70,7 @@ impl FastCoreEngine {
         }
         let (color, improvement) = match forced_color {
             Some(color) => (color, self.improvement_for_color(&spans, color)),
-            None => self.best_color_for_spans(&spans, alpha_values),
+            None => self.best_color_for_spans(&spans, alpha_values, overpaint_penalty),
         };
         Some(EvaluatedCandidate {
             shape,
@@ -64,12 +82,17 @@ impl FastCoreEngine {
         })
     }
 
-    fn best_color_for_spans(&self, spans: &[Span], alpha_values: &[u8]) -> ([u8; 4], f64) {
+    fn best_color_for_spans(
+        &self,
+        spans: &[Span],
+        alpha_values: &[u8],
+        overpaint_penalty: f64,
+    ) -> ([u8; 4], f64) {
         let mut best_color = [0, 0, 0, 128];
         let mut best_improvement = f64::NEG_INFINITY;
         for alpha in alpha_values.iter().copied().filter(|value| *value > 0) {
             let color = self.compute_optimal_color(spans, alpha);
-            let improvement = self.improvement_for_color(spans, color);
+            let improvement = self.weighted_improvement_for_color(spans, color, overpaint_penalty);
             if improvement > best_improvement {
                 best_color = color;
                 best_improvement = improvement;
@@ -79,7 +102,7 @@ impl FastCoreEngine {
             (best_color, best_improvement)
         } else {
             let color = self.compute_optimal_color(spans, 128);
-            let improvement = self.improvement_for_color(spans, color);
+            let improvement = self.weighted_improvement_for_color(spans, color, overpaint_penalty);
             (color, improvement)
         }
     }
@@ -117,6 +140,15 @@ impl FastCoreEngine {
     }
 
     fn improvement_for_color(&self, spans: &[Span], color: [u8; 4]) -> f64 {
+        self.weighted_improvement_for_color(spans, color, 1.0)
+    }
+
+    fn weighted_improvement_for_color(
+        &self,
+        spans: &[Span],
+        color: [u8; 4],
+        overpaint_penalty: f64,
+    ) -> f64 {
         let mut improvement = 0.0;
         for span in spans {
             for x in span.x1..=span.x2 {
@@ -131,7 +163,12 @@ impl FastCoreEngine {
                 let new_sq = channel_sq(self.target[idx], nr)
                     + channel_sq(self.target[idx + 1], ng)
                     + channel_sq(self.target[idx + 2], nb);
-                improvement += old_sq - new_sq;
+                let delta = old_sq - new_sq;
+                improvement += if delta < 0.0 {
+                    delta * overpaint_penalty
+                } else {
+                    delta
+                };
             }
         }
         improvement

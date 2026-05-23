@@ -15,8 +15,10 @@ class Profile:
     max_threads: int = 0  # 0 = auto (os.cpu_count())
     alpha_values: list[int] = field(default_factory=lambda: [128])
     detail_phases: bool = False
+    layer_ordering: str = "none"
     local_refine_samples: int = 0
     mutated_samples: int = 200
+    overpaint_penalty: float = 1.0
     posterize_levels: int = 256
     preview_every: int = 1
     random_samples: int = 1000
@@ -36,8 +38,10 @@ class Profile:
             "maxThreads": str(self.max_threads),
             "alphaValues": ",".join(str(s) for s in self.alpha_values),
             "detailPhases": str(self.detail_phases).lower(),
+            "layerOrdering": self.layer_ordering,
             "localRefineSamples": str(self.local_refine_samples),
             "mutatedSamples": str(self.mutated_samples),
+            "overpaintPenalty": str(self.overpaint_penalty),
             "posterizeLevels": str(self.posterize_levels),
             "previewEvery": str(self.preview_every),
             "randomSamples": str(self.random_samples),
@@ -77,6 +81,13 @@ def _parse_backend(s: str) -> str:
     return value
 
 
+def _parse_layer_ordering(s: str) -> str:
+    value = s.strip().lower()
+    if value not in {"none", "anime"}:
+        raise ValueError(f"unsupported layer ordering '{s}'")
+    return value
+
+
 def load_profile(name: str, text: str) -> Profile:
     cp = configparser.ConfigParser()
     # forza-painter .ini files don't use a section header. Try parsing as-is first;
@@ -96,6 +107,7 @@ def load_profile(name: str, text: str) -> Profile:
     p = Profile(name=name)
     getstr = lambda k, d: section.get(k, str(d))
     getint = lambda k, d: int(section.get(k, str(d)))
+    getfloat = lambda k, d: float(section.get(k, str(d)))
     getbool = lambda k, d: section.getboolean(k, fallback=d)
 
     p.description = getstr("description", p.description)
@@ -107,8 +119,11 @@ def load_profile(name: str, text: str) -> Profile:
     if "alphaValues" in section:
         p.alpha_values = _parse_alpha_values(section["alphaValues"])
     p.detail_phases = getbool("detailPhases", p.detail_phases)
+    if "layerOrdering" in section:
+        p.layer_ordering = _parse_layer_ordering(section["layerOrdering"])
     p.local_refine_samples = getint("localRefineSamples", p.local_refine_samples)
     p.mutated_samples = getint("mutatedSamples", p.mutated_samples)
+    p.overpaint_penalty = max(1.0, getfloat("overpaintPenalty", p.overpaint_penalty))
     p.posterize_levels = getint("posterizeLevels", p.posterize_levels)
     p.preview_every = getint("previewEvery", p.preview_every)
     p.random_samples = getint("randomSamples", p.random_samples)

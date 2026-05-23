@@ -104,6 +104,7 @@ class Engine:
             max(0, int(self.profile.local_refine_samples)),
             float(progress),
             bool(self.profile.detail_phases),
+            float(self.profile.overpaint_penalty),
             [int(value) for value in self.profile.alpha_values],
         )
         if record is None:

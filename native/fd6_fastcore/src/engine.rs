@@ -185,6 +185,7 @@ impl FastCoreEngine {
         local_refine_samples=0,
         detail_progress=0.0,
         detail_phases=false,
+        overpaint_penalty=1.0,
         alpha_values=None
     ))]
     fn step(
@@ -197,6 +198,7 @@ impl FastCoreEngine {
         local_refine_samples: usize,
         detail_progress: f64,
         detail_phases: bool,
+        overpaint_penalty: f64,
         alpha_values: Option<Vec<u8>>,
     ) -> PyResult<Option<PyObject>> {
         let options = crate::search_options::SearchOptions::new(
@@ -204,6 +206,7 @@ impl FastCoreEngine {
             local_refine_samples,
             detail_progress,
             detail_phases,
+            overpaint_penalty,
         );
         self.step_impl(py, shape_types, random_samples, mutated_samples, seed, &options)
     }

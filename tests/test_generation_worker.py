@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import numpy as np
 from PIL import Image
 
 from fd6.shapegen.engine_types import EngineEvent
 from fd6.shapegen.profile import Profile
+from fd6.shapegen.shapes import RotatedRectangle
 from fd6.shapegen.worker import GenerationWorker
 
 
@@ -50,3 +53,36 @@ def test_generation_worker_saves_final_png_preview(tmp_path, monkeypatch) -> Non
     saved = Image.open(preview_path)
     assert saved.mode == "RGBA"
     assert saved.size == (2, 2)
+
+
+def test_generation_worker_applies_anime_layer_order_to_saved_json(tmp_path, monkeypatch) -> None:
+    image_path = tmp_path / "source.png"
+    output_dir = tmp_path / "out"
+    Image.new("RGB", (8, 8), (40, 40, 40)).save(image_path)
+    red = RotatedRectangle(color=(210, 10, 20, 220), x=4, y=4, hw=3, hh=1, angle=0)
+    black = RotatedRectangle(color=(5, 5, 5, 255), x=4, y=4, hw=2, hh=1, angle=0)
+
+    class _LayeredFakeEngine:
+        backend = "gpu"
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.shapes = [black, red]
+
+        def request_stop(self) -> None:
+            pass
+
+        def run(self):
+            canvas = np.zeros((8, 8, 3), dtype=np.uint8)
+            yield EngineEvent(kind="done", shape_count=2, canvas=canvas)
+
+    monkeypatch.setattr("fd6.shapegen.worker.Engine", _LayeredFakeEngine)
+    worker = GenerationWorker(
+        image_path,
+        Profile(name="anime", stop_at=2, max_resolution=8, layer_ordering="anime"),
+        output_dir=output_dir,
+    )
+
+    worker.run()
+
+    data = json.loads((output_dir / "source.json").read_text(encoding="utf-8"))
+    assert [shape["color"][:3] for shape in data["shapes"]] == [[210, 10, 20], [5, 5, 5]]

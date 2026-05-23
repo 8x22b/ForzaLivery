@@ -7,6 +7,7 @@ pub struct SearchOptions {
     pub local_refine_samples: usize,
     pub detail_progress: f64,
     pub detail_phases: bool,
+    pub overpaint_penalty: f64,
 }
 
 impl SearchOptions {
@@ -15,12 +16,14 @@ impl SearchOptions {
         local_refine_samples: usize,
         detail_progress: f64,
         detail_phases: bool,
+        overpaint_penalty: f64,
     ) -> Self {
         Self {
             alpha_values: sanitize_alpha_values(alpha_values.unwrap_or_default()),
             local_refine_samples,
             detail_progress: detail_progress.clamp(0.0, 1.0),
             detail_phases,
+            overpaint_penalty: overpaint_penalty.max(1.0),
         }
     }
 
@@ -30,7 +33,19 @@ impl SearchOptions {
             local_refine_samples: 0,
             detail_progress: 0.0,
             detail_phases: false,
+            overpaint_penalty: 1.0,
         }
+    }
+
+    pub fn effective_overpaint_penalty(&self) -> f64 {
+        if self.overpaint_penalty <= 1.0 {
+            return 1.0;
+        }
+        if !self.detail_phases {
+            return self.overpaint_penalty;
+        }
+        let ramp = 0.35 + 0.65 * self.detail_progress;
+        1.0 + (self.overpaint_penalty - 1.0) * ramp
     }
 
     pub fn random_size_scale(&self) -> f64 {
@@ -104,7 +119,7 @@ mod tests {
 
     #[test]
     fn search_options_keep_default_alpha_when_empty() {
-        let options = SearchOptions::new(Some(Vec::new()), 0, 0.0, false);
+        let options = SearchOptions::new(Some(Vec::new()), 0, 0.0, false, 1.0);
 
         assert_eq!(options.alpha_values, vec![DEFAULT_ALPHA]);
     }
@@ -116,6 +131,7 @@ mod tests {
             0,
             0.0,
             false,
+            1.0,
         );
 
         assert_eq!(options.alpha_values, vec![96, 128, 180, 220, 255, 64, 32, 16]);
@@ -123,10 +139,20 @@ mod tests {
 
     #[test]
     fn detail_phase_reduces_late_shape_scale() {
-        let early = SearchOptions::new(None, 0, 0.1, true);
-        let late = SearchOptions::new(None, 0, 0.9, true);
+        let early = SearchOptions::new(None, 0, 0.1, true, 1.0);
+        let late = SearchOptions::new(None, 0, 0.9, true, 1.0);
 
         assert!(late.random_size_scale() < early.random_size_scale());
         assert!(late.mutation_scale() < early.mutation_scale());
+    }
+
+    #[test]
+    fn overpaint_penalty_ramps_up_during_detail_phase() {
+        let early = SearchOptions::new(None, 0, 0.0, true, 3.0);
+        let late = SearchOptions::new(None, 0, 1.0, true, 3.0);
+
+        assert!(early.effective_overpaint_penalty() > 1.0);
+        assert!(early.effective_overpaint_penalty() < late.effective_overpaint_penalty());
+        assert_eq!(late.effective_overpaint_penalty(), 3.0);
     }
 }

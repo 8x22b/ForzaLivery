@@ -16,6 +16,7 @@ struct EvalParams {
   settings: vec4<u32>,
   alpha0: vec4<u32>,
   alpha1: vec4<u32>,
+  scoring: vec4<f32>,
 }
 
 @group(0) @binding(0) var<storage, read> target_pixels: array<u32>;
@@ -36,8 +37,8 @@ var<workgroup> partial_canvas_rsum: array<f32, 128>;
 var<workgroup> partial_canvas_gsum: array<f32, 128>;
 var<workgroup> partial_canvas_bsum: array<f32, 128>;
 var<workgroup> partial_old_error: array<f32, 128>;
-var<workgroup> partial_new_error0: array<vec4<f32>, 128>;
-var<workgroup> partial_new_error1: array<vec4<f32>, 128>;
+var<workgroup> partial_improvement0: array<vec4<f32>, 128>;
+var<workgroup> partial_improvement1: array<vec4<f32>, 128>;
 var<workgroup> partial_body_count: array<u32, 128>;
 var<workgroup> partial_effective_count: array<u32, 128>;
 var<workgroup> shared_colors: array<vec4<u32>, 8>;
@@ -82,6 +83,14 @@ fn color_error(tr: f32, tg: f32, tb: f32, cr: u32, cg: u32, cb: u32, color: vec4
   let ng = f32(blend_channel(cg, color.y, color.w));
   let nb = f32(blend_channel(cb, color.z, color.w));
   return (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
+}
+
+fn weighted_delta(old_error: f32, new_error: f32) -> f32 {
+  let delta = old_error - new_error;
+  if (delta < 0.0) {
+    return delta * params.scoring.x;
+  }
+  return delta;
 }
 
 fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
@@ -285,8 +294,8 @@ fn main(
     return;
   }
 
-  var new_error0 = vec4<f32>(0.0);
-  var new_error1 = vec4<f32>(0.0);
+  var improvement0 = vec4<f32>(0.0);
+  var improvement1 = vec4<f32>(0.0);
   for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
     let x = shape.bbox.x + (pixel % bbox_width);
     let y = shape.bbox.y + (pixel / bbox_width);
@@ -305,35 +314,39 @@ fn main(
     let cr = unpack_r(current_px);
     let cg = unpack_g(current_px);
     let cb = unpack_b(current_px);
+    let crf = f32(cr);
+    let cgf = f32(cg);
+    let cbf = f32(cb);
+    let old_px_error = (tr - crf) * (tr - crf) + (tg - cgf) * (tg - cgf) + (tb - cbf) * (tb - cbf);
 
     if (shared_counts.z > 0u) {
-      new_error0.x = new_error0.x + color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]);
+      improvement0.x = improvement0.x + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]));
     }
     if (shared_counts.z > 1u) {
-      new_error0.y = new_error0.y + color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]);
+      improvement0.y = improvement0.y + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]));
     }
     if (shared_counts.z > 2u) {
-      new_error0.z = new_error0.z + color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]);
+      improvement0.z = improvement0.z + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]));
     }
     if (shared_counts.z > 3u) {
-      new_error0.w = new_error0.w + color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]);
+      improvement0.w = improvement0.w + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]));
     }
     if (shared_counts.z > 4u) {
-      new_error1.x = new_error1.x + color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]);
+      improvement1.x = improvement1.x + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]));
     }
     if (shared_counts.z > 5u) {
-      new_error1.y = new_error1.y + color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]);
+      improvement1.y = improvement1.y + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]));
     }
     if (shared_counts.z > 6u) {
-      new_error1.z = new_error1.z + color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]);
+      improvement1.z = improvement1.z + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]));
     }
     if (shared_counts.z > 7u) {
-      new_error1.w = new_error1.w + color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]);
+      improvement1.w = improvement1.w + weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]));
     }
   }
 
-  partial_new_error0[lane] = new_error0;
-  partial_new_error1[lane] = new_error1;
+  partial_improvement0[lane] = improvement0;
+  partial_improvement1[lane] = improvement1;
   workgroupBarrier();
 
   stride = WORKGROUP_SIZE / 2u;
@@ -342,16 +355,16 @@ fn main(
       break;
     }
     if (lane < stride) {
-      partial_new_error0[lane] = partial_new_error0[lane] + partial_new_error0[lane + stride];
-      partial_new_error1[lane] = partial_new_error1[lane] + partial_new_error1[lane + stride];
+      partial_improvement0[lane] = partial_improvement0[lane] + partial_improvement0[lane + stride];
+      partial_improvement1[lane] = partial_improvement1[lane] + partial_improvement1[lane + stride];
     }
     workgroupBarrier();
     stride = stride / 2u;
   }
 
   if (lane == 0u) {
-    let improvements0 = vec4<f32>(shared_old_error) - partial_new_error0[0];
-    let improvements1 = vec4<f32>(shared_old_error) - partial_new_error1[0];
+    let improvements0 = partial_improvement0[0];
+    let improvements1 = partial_improvement1[0];
     var best_improvement = improvements0.x;
     var best_color = shared_colors[0];
     if (shared_counts.z > 1u && improvements0.y > best_improvement) {

@@ -89,7 +89,7 @@ impl GpuBatchScorer {
         });
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fd6_gpu_params"),
-            contents: bytes_of(&make_eval_params(width, height, 0, alpha_present, &[128])),
+            contents: bytes_of(&make_eval_params(width, height, 0, alpha_present, &[128], 1.0)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -151,6 +151,7 @@ impl GpuBatchScorer {
         canvas_packed: &[u32],
         canvas_revision: u64,
         alpha_values: &[u8],
+        overpaint_penalty: f64,
     ) -> Result<Vec<ScoredCandidate>, String> {
         if shapes.is_empty() {
             return Ok(Vec::new());
@@ -182,6 +183,7 @@ impl GpuBatchScorer {
                 gpu_candidates.len(),
                 self.alpha_present,
                 alpha_values,
+                overpaint_penalty,
             )),
         );
 
@@ -311,6 +313,7 @@ struct EvalParams {
     settings: [u32; 4],
     alpha0: [u32; 4],
     alpha1: [u32; 4],
+    scoring: [f32; 4],
 }
 
 #[repr(C)]
@@ -492,6 +495,7 @@ fn make_eval_params(
     candidate_count: usize,
     alpha_present: u32,
     alpha_values: &[u8],
+    overpaint_penalty: f64,
 ) -> EvalParams {
     let mut packed_alphas = [0u32; MAX_ALPHA_VALUES];
     let mut count = 0usize;
@@ -526,6 +530,7 @@ fn make_eval_params(
             packed_alphas[6],
             packed_alphas[7],
         ],
+        scoring: [overpaint_penalty.max(1.0) as f32, 0.0, 0.0, 0.0],
     }
 }
 fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -617,12 +622,13 @@ mod tests {
 
     #[test]
     fn eval_params_pack_alpha_values_for_shader_vecs() {
-        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255]);
+        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255], 2.5);
 
         assert_eq!(params.dims, [16, 24, 3, 0]);
         assert_eq!(params.settings[0], 5);
         assert_eq!(params.alpha0, [96, 128, 180, 220]);
         assert_eq!(params.alpha1, [255, 0, 0, 0]);
+        approx_eq(params.scoring[0], 2.5);
     }
 
     #[test]

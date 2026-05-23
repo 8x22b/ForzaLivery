@@ -6,7 +6,9 @@ from PIL import Image
 from PySide6.QtCore import QObject, QThread, Signal
 
 from fd6.shapegen.engine import Engine, EngineConfig
+from fd6.shapegen.layering import order_shapes_for_output
 from fd6.shapegen.profile import Profile
+from fd6.shapegen.render import render_shapes
 from fd6.io.exporter import save_json
 from fd6.io.json_schema import FD6Document
 
@@ -37,6 +39,30 @@ class GenerationWorker(QObject):
             raise ValueError("preview canvas must be HxWx3 or HxWx4 uint8")
         arr = canvas.astype(np.uint8, copy=False)
         Image.fromarray(arr, "RGBA" if arr.shape[2] == 4 else "RGB").save(path)
+
+    def _output_shapes(self, width: int, height: int):
+        if self._engine is None:
+            return []
+        return order_shapes_for_output(
+            self._engine.shapes,
+            width,
+            height,
+            getattr(self.profile, "layer_ordering", "none"),
+        )
+
+    def _output_preview(
+        self,
+        fallback_canvas: np.ndarray | None,
+        target: np.ndarray,
+        alpha_mask: np.ndarray | None,
+    ) -> np.ndarray | None:
+        if getattr(self.profile, "layer_ordering", "none") != "anime":
+            return fallback_canvas
+        shapes = self._output_shapes(target.shape[1], target.shape[0])
+        if alpha_mask is not None:
+            return render_shapes(shapes, target.shape[1], target.shape[0], transparent_bg=True)
+        background = tuple(int(v) for v in target.reshape(-1, 3).mean(axis=0))
+        return render_shapes(shapes, target.shape[1], target.shape[0], background=background)
 
     def stop(self) -> None:
         self._stop_requested = True
@@ -105,10 +131,11 @@ class GenerationWorker(QObject):
                     self.preview.emit(event.canvas)
                 elif event.kind == "checkpoint":
                     cp_path = self.output_dir / f"{stem}_{event.shape_count}.json"
+                    output_shapes = self._output_shapes(target.shape[1], target.shape[0])
                     doc = FD6Document.from_engine(
                         source_image=self.image_path.name,
                         image_size=(target.shape[1], target.shape[0]),
-                        shapes=self._engine.shapes,
+                        shapes=output_shapes,
                         profile_name=self.profile.name,
                         sticker_mode=self.sticker_mode,
                     )
@@ -118,13 +145,15 @@ class GenerationWorker(QObject):
                     self.error.emit(event.message)
                     return
                 elif event.kind == "done":
-                    if event.canvas is not None:
-                        self.preview.emit(event.canvas)
-                        self._save_preview_png(event.canvas, preview_path)
+                    preview_canvas = self._output_preview(event.canvas, target, alpha_mask)
+                    if preview_canvas is not None:
+                        self.preview.emit(preview_canvas)
+                        self._save_preview_png(preview_canvas, preview_path)
+                    output_shapes = self._output_shapes(target.shape[1], target.shape[0])
                     doc = FD6Document.from_engine(
                         source_image=self.image_path.name,
                         image_size=(target.shape[1], target.shape[0]),
-                        shapes=self._engine.shapes,
+                        shapes=output_shapes,
                         profile_name=self.profile.name,
                         sticker_mode=self.sticker_mode,
                     )
