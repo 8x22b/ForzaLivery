@@ -1,5 +1,5 @@
 use crate::engine_math::{pack_rgb, pack_rgb_pixels};
-use crate::search_options::MAX_ALPHA_VALUES;
+use crate::search_options::{MAX_ALPHA_VALUES, OVERPAINT_PROTECT_ERROR_SQ};
 use crate::types::{ScoredCandidate, ShapeRecord};
 use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
 use std::sync::mpsc;
@@ -530,7 +530,12 @@ fn make_eval_params(
             packed_alphas[6],
             packed_alphas[7],
         ],
-        scoring: [overpaint_penalty.max(1.0) as f32, 0.0, 0.0, 0.0],
+        scoring: [
+            overpaint_penalty.max(1.0) as f32,
+            OVERPAINT_PROTECT_ERROR_SQ as f32,
+            0.0,
+            0.0,
+        ],
     }
 }
 fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -629,6 +634,7 @@ mod tests {
         assert_eq!(params.alpha0, [96, 128, 180, 220]);
         assert_eq!(params.alpha1, [255, 0, 0, 0]);
         approx_eq(params.scoring[0], 2.5);
+        approx_eq(params.scoring[1], OVERPAINT_PROTECT_ERROR_SQ as f32);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::engine_math::{
     blend_channel, channel_sq, clamp_byte, pack_rgb, pixel_index, pixel_sq_error, span_pixel_count,
 };
 use crate::geometry::rasterize_shape;
-use crate::search_options::SearchOptions;
+use crate::search_options::{overpaint_multiplier, SearchOptions};
 use crate::types::{EvaluatedCandidate, ShapeRecord, Span};
 
 impl FastCoreEngine {
@@ -165,7 +165,7 @@ impl FastCoreEngine {
                     + channel_sq(self.target[idx + 2], nb);
                 let delta = old_sq - new_sq;
                 improvement += if delta < 0.0 {
-                    delta * overpaint_penalty
+                    delta * overpaint_multiplier(old_sq, overpaint_penalty)
                 } else {
                     delta
                 };

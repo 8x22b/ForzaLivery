@@ -88,7 +88,10 @@ fn color_error(tr: f32, tg: f32, tb: f32, cr: u32, cg: u32, cb: u32, color: vec4
 fn weighted_delta(old_error: f32, new_error: f32) -> f32 {
   let delta = old_error - new_error;
   if (delta < 0.0) {
-    return delta * params.scoring.x;
+    let threshold = max(params.scoring.y, 1.0);
+    let protection = clamp(1.0 - old_error / threshold, 0.0, 1.0);
+    let penalty = 1.0 + (params.scoring.x - 1.0) * protection;
+    return delta * penalty;
   }
   return delta;
 }

@@ -1,4 +1,5 @@
 pub const MAX_ALPHA_VALUES: usize = 8;
+pub const OVERPAINT_PROTECT_ERROR_SQ: f64 = 4096.0;
 const DEFAULT_ALPHA: u8 = 128;
 
 #[derive(Clone, Debug)]
@@ -96,6 +97,14 @@ impl SearchOptions {
     }
 }
 
+pub fn overpaint_multiplier(old_error_sq: f64, penalty: f64) -> f64 {
+    if penalty <= 1.0 || old_error_sq >= OVERPAINT_PROTECT_ERROR_SQ {
+        return 1.0;
+    }
+    let protection = (1.0 - old_error_sq / OVERPAINT_PROTECT_ERROR_SQ).clamp(0.0, 1.0);
+    1.0 + (penalty - 1.0) * protection
+}
+
 fn sanitize_alpha_values(values: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len().min(MAX_ALPHA_VALUES));
     for value in values {
@@ -154,5 +163,16 @@ mod tests {
         assert!(early.effective_overpaint_penalty() > 1.0);
         assert!(early.effective_overpaint_penalty() < late.effective_overpaint_penalty());
         assert_eq!(late.effective_overpaint_penalty(), 3.0);
+    }
+
+    #[test]
+    fn overpaint_multiplier_only_protects_good_pixels() {
+        let options = SearchOptions::new(None, 0, 1.0, true, 3.0);
+        let penalty = options.effective_overpaint_penalty();
+
+        assert_eq!(overpaint_multiplier(0.0, penalty), 3.0);
+        assert!(overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 0.5, penalty) > 1.0);
+        assert_eq!(overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ, penalty), 1.0);
+        assert_eq!(overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 4.0, penalty), 1.0);
     }
 }
