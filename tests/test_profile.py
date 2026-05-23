@@ -87,15 +87,17 @@ def test_bundled_1500_quality_presets_load() -> None:
     assert presets["1500_anime_quality"].random_samples >= 10000
     assert presets["1500_anime_quality"].mutated_samples >= 2500
     assert presets["1500_anime_quality"].preview_every >= 10
-    assert presets["1500_anime_quality"].alpha_values == [96, 128, 180, 220, 255]
+    assert presets["1500_anime_quality"].alpha_values == [128, 180, 220, 255]
     assert presets["1500_anime_quality"].detail_phases is True
     assert 1.0 <= presets["1500_anime_quality"].detail_boost <= 1.8
     assert presets["1500_anime_quality"].layer_ordering == "none"
     assert presets["1500_anime_quality"].local_refine_samples >= 800
     assert 1.0 < presets["1500_anime_quality"].overpaint_penalty <= 2.0
     assert presets["1500_anime_quality"].shape_types.count("line") >= 2
-    assert {"rotated_ellipse", "ellipse", "rotated_rectangle", "line", "triangle"}.issubset(
+    assert {"rotated_ellipse", "rotated_rectangle", "line", "triangle"}.issubset(
         presets["1500_anime_quality"].shape_types
     )
+    assert "circle" not in presets["1500_anime_quality"].shape_types
+    assert "ellipse" not in presets["1500_anime_quality"].shape_types
     assert "rotated_rectangle" in presets["1500_sharp_detail"].shape_types
     assert "triangle" in presets["1500_logo_clean"].shape_types
