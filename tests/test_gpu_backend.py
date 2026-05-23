@@ -136,6 +136,7 @@ def test_gpu_backend_handles_variable_alpha_line_search() -> None:
         mutated_samples=20,
         alpha_values=[96, 255],
         detail_phases=True,
+        detail_boost=1.2,
         local_refine_samples=12,
         overpaint_penalty=2.2,
         preview_every=3,

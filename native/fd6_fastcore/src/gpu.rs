@@ -89,7 +89,15 @@ impl GpuBatchScorer {
         });
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fd6_gpu_params"),
-            contents: bytes_of(&make_eval_params(width, height, 0, alpha_present, &[128], 1.0)),
+            contents: bytes_of(&make_eval_params(
+                width,
+                height,
+                0,
+                alpha_present,
+                &[128],
+                1.0,
+                0.0,
+            )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -152,6 +160,7 @@ impl GpuBatchScorer {
         canvas_revision: u64,
         alpha_values: &[u8],
         overpaint_penalty: f64,
+        detail_boost: f64,
     ) -> Result<Vec<ScoredCandidate>, String> {
         if shapes.is_empty() {
             return Ok(Vec::new());
@@ -184,6 +193,7 @@ impl GpuBatchScorer {
                 self.alpha_present,
                 alpha_values,
                 overpaint_penalty,
+                detail_boost,
             )),
         );
 
@@ -496,6 +506,7 @@ fn make_eval_params(
     alpha_present: u32,
     alpha_values: &[u8],
     overpaint_penalty: f64,
+    detail_boost: f64,
 ) -> EvalParams {
     let mut packed_alphas = [0u32; MAX_ALPHA_VALUES];
     let mut count = 0usize;
@@ -533,7 +544,7 @@ fn make_eval_params(
         scoring: [
             overpaint_penalty.max(1.0) as f32,
             OVERPAINT_PROTECT_ERROR_SQ as f32,
-            0.0,
+            detail_boost.max(0.0) as f32,
             0.0,
         ],
     }
@@ -627,7 +638,7 @@ mod tests {
 
     #[test]
     fn eval_params_pack_alpha_values_for_shader_vecs() {
-        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255], 2.5);
+        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255], 2.5, 1.25);
 
         assert_eq!(params.dims, [16, 24, 3, 0]);
         assert_eq!(params.settings[0], 5);
@@ -635,6 +646,7 @@ mod tests {
         assert_eq!(params.alpha1, [255, 0, 0, 0]);
         approx_eq(params.scoring[0], 2.5);
         approx_eq(params.scoring[1], OVERPAINT_PROTECT_ERROR_SQ as f32);
+        approx_eq(params.scoring[2], 1.25);
     }
 
     #[test]

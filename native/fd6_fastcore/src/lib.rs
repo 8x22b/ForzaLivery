@@ -1,4 +1,5 @@
 mod engine;
+mod engine_detail;
 mod engine_eval;
 mod engine_math;
 mod engine_search;

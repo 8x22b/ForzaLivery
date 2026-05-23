@@ -6,9 +6,7 @@ use rand::{Rng, SeedableRng};
 use rayon::prelude::*;
 
 use crate::engine::FastCoreEngine;
-use crate::engine_math::{
-    best_scored_candidate, compare_scored_candidates, select_shape_kinds,
-};
+use crate::engine_math::{best_scored_candidate, compare_scored_candidates, select_shape_kinds};
 use crate::search_options::SearchOptions;
 use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeRecord};
 
@@ -29,7 +27,11 @@ impl FastCoreEngine {
         let mut population = Vec::with_capacity(initial_budget);
         for _ in 0..initial_budget {
             let kind = *kinds.choose(&mut rng).unwrap();
-            let focus = self.sample_focus_point(&mut rng, options.global_focus_chance());
+            let focus = self.sample_focus_point(
+                &mut rng,
+                options.global_focus_chance(),
+                options.effective_detail_boost(),
+            );
             population.push(ShapeRecord::random_scaled(
                 kind,
                 &mut rng,
@@ -109,15 +111,14 @@ impl FastCoreEngine {
         options: &SearchOptions,
     ) -> Vec<ScoredCandidate> {
         let gpu_attempt = match &mut self.search_backend {
-            crate::gpu::SearchBackend::GpuPrototype(scorer) => {
-                Some(scorer.evaluate(
-                    &shapes,
-                    &self.canvas_packed,
-                    self.canvas_revision,
-                    &options.alpha_values,
-                    options.effective_overpaint_penalty(),
-                ))
-            }
+            crate::gpu::SearchBackend::GpuPrototype(scorer) => Some(scorer.evaluate(
+                &shapes,
+                &self.canvas_packed,
+                self.canvas_revision,
+                &options.alpha_values,
+                options.effective_overpaint_penalty(),
+                options.effective_detail_boost(),
+            )),
             crate::gpu::SearchBackend::Cpu => None,
         };
         if let Some(result) = gpu_attempt {
@@ -185,22 +186,28 @@ impl FastCoreEngine {
         best
     }
 
-    fn sample_focus_point(&self, rng: &mut SmallRng, global_chance: f64) -> (f64, f64) {
+    fn sample_focus_point(
+        &self,
+        rng: &mut SmallRng,
+        global_chance: f64,
+        detail_boost: f64,
+    ) -> (f64, f64) {
         if rng.gen_bool(global_chance.clamp(0.0, 1.0)) {
             return self.sample_global_point(rng);
         }
+        let boost = detail_boost.max(0.0);
         let total: f64 = self
             .tile_errors
             .iter()
-            .copied()
-            .filter(|value| *value > 0.0)
+            .enumerate()
+            .map(|(index, error)| self.detail_weighted_tile_error(index, *error, boost))
             .sum();
         if total <= 0.0 {
             return self.sample_global_point(rng);
         }
         let mut pick = rng.gen_range(0.0..total);
-        for (index, weight) in self.tile_errors.iter().enumerate() {
-            let weight = weight.max(0.0);
+        for (index, error) in self.tile_errors.iter().enumerate() {
+            let weight = self.detail_weighted_tile_error(index, *error, boost);
             if weight == 0.0 {
                 continue;
             }
@@ -210,5 +217,15 @@ impl FastCoreEngine {
             pick -= weight;
         }
         self.sample_global_point(rng)
+    }
+
+    fn detail_weighted_tile_error(&self, index: usize, error: f64, detail_boost: f64) -> f64 {
+        let detail_weight = self
+            .tile_detail_weights
+            .get(index)
+            .copied()
+            .unwrap_or(0.0)
+            .max(0.0);
+        error.max(0.0) * (1.0 + detail_boost * detail_weight)
     }
 }

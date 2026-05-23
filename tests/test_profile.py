@@ -13,6 +13,7 @@ def test_profile_roundtrip_preserves_compute_backend() -> None:
         shape_types=["circle"],
         alpha_values=[96, 180, 255],
         detail_phases=True,
+        detail_boost=1.4,
         layer_ordering="anime",
         local_refine_samples=120,
         overpaint_penalty=2.5,
@@ -23,6 +24,7 @@ def test_profile_roundtrip_preserves_compute_backend() -> None:
     assert loaded.shape_types == ["circle"]
     assert loaded.alpha_values == [96, 180, 255]
     assert loaded.detail_phases is True
+    assert loaded.detail_boost == 1.4
     assert loaded.layer_ordering == "anime"
     assert loaded.local_refine_samples == 120
     assert loaded.overpaint_penalty == 2.5
@@ -44,6 +46,7 @@ def test_load_profile_defaults_to_gpu_backend() -> None:
     assert loaded.compute_backend == "gpu"
     assert loaded.alpha_values == [128]
     assert loaded.detail_phases is False
+    assert loaded.detail_boost == 0.0
     assert loaded.layer_ordering == "none"
     assert loaded.local_refine_samples == 0
     assert loaded.overpaint_penalty == 1.0
@@ -86,6 +89,7 @@ def test_bundled_1500_quality_presets_load() -> None:
     assert presets["1500_anime_quality"].preview_every >= 10
     assert presets["1500_anime_quality"].alpha_values == [96, 128, 180, 220, 255]
     assert presets["1500_anime_quality"].detail_phases is True
+    assert presets["1500_anime_quality"].detail_boost >= 1.0
     assert presets["1500_anime_quality"].layer_ordering == "none"
     assert presets["1500_anime_quality"].local_refine_samples >= 800
     assert 1.0 < presets["1500_anime_quality"].overpaint_penalty <= 2.0

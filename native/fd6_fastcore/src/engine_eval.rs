@@ -1,4 +1,5 @@
 use crate::engine::{FastCoreEngine, STICKER_OVERLAP_MIN};
+use crate::engine_detail::detail_multiplier;
 use crate::engine_math::{
     blend_channel, channel_sq, clamp_byte, pack_rgb, pixel_index, pixel_sq_error, span_pixel_count,
 };
@@ -14,6 +15,7 @@ impl FastCoreEngine {
             None,
             &options.alpha_values,
             options.effective_overpaint_penalty(),
+            options.effective_detail_boost(),
         )
     }
 
@@ -27,6 +29,7 @@ impl FastCoreEngine {
             None,
             &options.alpha_values,
             options.effective_overpaint_penalty(),
+            options.effective_detail_boost(),
         )
     }
 
@@ -41,6 +44,7 @@ impl FastCoreEngine {
             Some(color),
             &options.alpha_values,
             options.effective_overpaint_penalty(),
+            options.effective_detail_boost(),
         )
     }
 
@@ -50,6 +54,7 @@ impl FastCoreEngine {
         forced_color: Option<[u8; 4]>,
         alpha_values: &[u8],
         overpaint_penalty: f64,
+        detail_boost: f64,
     ) -> Option<EvaluatedCandidate> {
         let (spans, bbox) = rasterize_shape(&shape, self.width, self.height);
         if spans.is_empty() {
@@ -70,7 +75,9 @@ impl FastCoreEngine {
         }
         let (color, improvement) = match forced_color {
             Some(color) => (color, self.improvement_for_color(&spans, color)),
-            None => self.best_color_for_spans(&spans, alpha_values, overpaint_penalty),
+            None => {
+                self.best_color_for_spans(&spans, alpha_values, overpaint_penalty, detail_boost)
+            }
         };
         Some(EvaluatedCandidate {
             shape,
@@ -87,12 +94,14 @@ impl FastCoreEngine {
         spans: &[Span],
         alpha_values: &[u8],
         overpaint_penalty: f64,
+        detail_boost: f64,
     ) -> ([u8; 4], f64) {
         let mut best_color = [0, 0, 0, 128];
         let mut best_improvement = f64::NEG_INFINITY;
         for alpha in alpha_values.iter().copied().filter(|value| *value > 0) {
-            let color = self.compute_optimal_color(spans, alpha);
-            let improvement = self.weighted_improvement_for_color(spans, color, overpaint_penalty);
+            let color = self.compute_optimal_color(spans, alpha, detail_boost);
+            let improvement =
+                self.weighted_improvement_for_color(spans, color, overpaint_penalty, detail_boost);
             if improvement > best_improvement {
                 best_color = color;
                 best_improvement = improvement;
@@ -101,13 +110,14 @@ impl FastCoreEngine {
         if best_improvement.is_finite() {
             (best_color, best_improvement)
         } else {
-            let color = self.compute_optimal_color(spans, 128);
-            let improvement = self.weighted_improvement_for_color(spans, color, overpaint_penalty);
+            let color = self.compute_optimal_color(spans, 128, detail_boost);
+            let improvement =
+                self.weighted_improvement_for_color(spans, color, overpaint_penalty, detail_boost);
             (color, improvement)
         }
     }
 
-    fn compute_optimal_color(&self, spans: &[Span], alpha: u8) -> [u8; 4] {
+    fn compute_optimal_color(&self, spans: &[Span], alpha: u8, detail_boost: f64) -> [u8; 4] {
         let alpha_f = f64::from(alpha) / 255.0;
         let inv_alpha = (1.0 - alpha_f).max(0.0);
         let mut rsum = 0.0;
@@ -120,12 +130,17 @@ impl FastCoreEngine {
                     continue;
                 }
                 let idx = pixel_index(self.width, x, span.y);
-                rsum += (self.target[idx] as f64 - inv_alpha * self.canvas[idx] as f64) / alpha_f;
-                gsum += (self.target[idx + 1] as f64 - inv_alpha * self.canvas[idx + 1] as f64)
+                let weight =
+                    detail_multiplier(&self.detail_weights, span.y * self.width + x, detail_boost);
+                rsum += weight * (self.target[idx] as f64 - inv_alpha * self.canvas[idx] as f64)
                     / alpha_f;
-                bsum += (self.target[idx + 2] as f64 - inv_alpha * self.canvas[idx + 2] as f64)
+                gsum += weight
+                    * (self.target[idx + 1] as f64 - inv_alpha * self.canvas[idx + 1] as f64)
                     / alpha_f;
-                count += 1.0;
+                bsum += weight
+                    * (self.target[idx + 2] as f64 - inv_alpha * self.canvas[idx + 2] as f64)
+                    / alpha_f;
+                count += weight;
             }
         }
         if count < 1.0 {
@@ -140,7 +155,7 @@ impl FastCoreEngine {
     }
 
     fn improvement_for_color(&self, spans: &[Span], color: [u8; 4]) -> f64 {
-        self.weighted_improvement_for_color(spans, color, 1.0)
+        self.weighted_improvement_for_color(spans, color, 1.0, 0.0)
     }
 
     fn weighted_improvement_for_color(
@@ -148,6 +163,7 @@ impl FastCoreEngine {
         spans: &[Span],
         color: [u8; 4],
         overpaint_penalty: f64,
+        detail_boost: f64,
     ) -> f64 {
         let mut improvement = 0.0;
         for span in spans {
@@ -164,11 +180,17 @@ impl FastCoreEngine {
                     + channel_sq(self.target[idx + 1], ng)
                     + channel_sq(self.target[idx + 2], nb);
                 let delta = old_sq - new_sq;
-                improvement += if delta < 0.0 {
+                let weighted_delta = if delta < 0.0 {
                     delta * overpaint_multiplier(old_sq, overpaint_penalty)
                 } else {
                     delta
                 };
+                improvement += weighted_delta
+                    * detail_multiplier(
+                        &self.detail_weights,
+                        span.y * self.width + x,
+                        detail_boost,
+                    );
             }
         }
         improvement
@@ -182,8 +204,10 @@ impl FastCoreEngine {
                 }
                 let idx = pixel_index(self.width, x, span.y);
                 let nr = blend_channel(self.canvas[idx], candidate.color[0], candidate.color[3]);
-                let ng = blend_channel(self.canvas[idx + 1], candidate.color[1], candidate.color[3]);
-                let nb = blend_channel(self.canvas[idx + 2], candidate.color[2], candidate.color[3]);
+                let ng =
+                    blend_channel(self.canvas[idx + 1], candidate.color[1], candidate.color[3]);
+                let nb =
+                    blend_channel(self.canvas[idx + 2], candidate.color[2], candidate.color[3]);
                 self.canvas[idx] = nr;
                 self.canvas[idx + 1] = ng;
                 self.canvas[idx + 2] = nb;

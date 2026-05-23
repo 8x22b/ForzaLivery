@@ -96,7 +96,7 @@ def test_fastcore_line_search_exports_forza_rectangle():
     target[19:21, 5:35] = 10
     core, _masked_target, _initial = _make_core(target)
 
-    record = core.step(["line"], 80, 20, 123, 12, 0.95, True, 1.0, [128, 255])
+    record = core.step(["line"], 80, 20, 123, 12, 0.95, True, 1.0, 0.0, [128, 255])
 
     assert record is not None
     assert record["type"] == "rotated_rectangle"

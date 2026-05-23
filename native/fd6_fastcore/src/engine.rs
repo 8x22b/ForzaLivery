@@ -2,6 +2,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
+use crate::engine_detail::{compute_detail_weights, compute_tile_detail_weights};
 use crate::engine_math::{alpha_norm, div_ceil, full_error_sq, pack_rgb_pixels};
 use crate::gpu::SearchBackend;
 
@@ -19,6 +20,8 @@ pub struct FastCoreEngine {
     pub(crate) tile_size: usize,
     pub(crate) tiles_x: usize,
     pub(crate) tile_errors: Vec<f64>,
+    pub(crate) detail_weights: Vec<f32>,
+    pub(crate) tile_detail_weights: Vec<f64>,
     pub(crate) shape_count: usize,
     pub(crate) search_backend: SearchBackend,
     pub(crate) canvas_packed: Vec<u32>,
@@ -99,6 +102,10 @@ impl FastCoreEngine {
             alpha_bytes.as_deref(),
         );
         let canvas_packed = pack_rgb_pixels(&initial_canvas_bytes);
+        let detail_weights =
+            compute_detail_weights(width, height, &target_bytes, alpha_bytes.as_deref());
+        let tile_detail_weights =
+            compute_tile_detail_weights(width, height, tile_size, tiles_x, &detail_weights);
 
         let mut engine = Self {
             width,
@@ -111,6 +118,8 @@ impl FastCoreEngine {
             tile_size,
             tiles_x,
             tile_errors: vec![0.0; tiles_x * tiles_y],
+            detail_weights,
+            tile_detail_weights,
             shape_count: 0,
             search_backend,
             canvas_packed,
@@ -186,6 +195,7 @@ impl FastCoreEngine {
         detail_progress=0.0,
         detail_phases=false,
         overpaint_penalty=1.0,
+        detail_boost=0.0,
         alpha_values=None
     ))]
     fn step(
@@ -199,6 +209,7 @@ impl FastCoreEngine {
         detail_progress: f64,
         detail_phases: bool,
         overpaint_penalty: f64,
+        detail_boost: f64,
         alpha_values: Option<Vec<u8>>,
     ) -> PyResult<Option<PyObject>> {
         let options = crate::search_options::SearchOptions::new(
@@ -207,7 +218,15 @@ impl FastCoreEngine {
             detail_progress,
             detail_phases,
             overpaint_penalty,
+            detail_boost,
         );
-        self.step_impl(py, shape_types, random_samples, mutated_samples, seed, &options)
+        self.step_impl(
+            py,
+            shape_types,
+            random_samples,
+            mutated_samples,
+            seed,
+            &options,
+        )
     }
 }

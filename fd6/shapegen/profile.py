@@ -15,6 +15,7 @@ class Profile:
     max_threads: int = 0  # 0 = auto (os.cpu_count())
     alpha_values: list[int] = field(default_factory=lambda: [128])
     detail_phases: bool = False
+    detail_boost: float = 0.0
     layer_ordering: str = "none"
     local_refine_samples: int = 0
     mutated_samples: int = 200
@@ -38,6 +39,7 @@ class Profile:
             "maxThreads": str(self.max_threads),
             "alphaValues": ",".join(str(s) for s in self.alpha_values),
             "detailPhases": str(self.detail_phases).lower(),
+            "detailBoost": str(self.detail_boost),
             "layerOrdering": self.layer_ordering,
             "localRefineSamples": str(self.local_refine_samples),
             "mutatedSamples": str(self.mutated_samples),
@@ -119,6 +121,7 @@ def load_profile(name: str, text: str) -> Profile:
     if "alphaValues" in section:
         p.alpha_values = _parse_alpha_values(section["alphaValues"])
     p.detail_phases = getbool("detailPhases", p.detail_phases)
+    p.detail_boost = max(0.0, getfloat("detailBoost", p.detail_boost))
     if "layerOrdering" in section:
         p.layer_ordering = _parse_layer_ordering(section["layerOrdering"])
     p.local_refine_samples = getint("localRefineSamples", p.local_refine_samples)

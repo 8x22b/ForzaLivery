@@ -105,6 +105,7 @@ class Engine:
             float(progress),
             bool(self.profile.detail_phases),
             float(self.profile.overpaint_penalty),
+            float(self.profile.detail_boost),
             [int(value) for value in self.profile.alpha_values],
         )
         if record is None:
