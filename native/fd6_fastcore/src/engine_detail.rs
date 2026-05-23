@@ -20,43 +20,40 @@ pub(crate) fn compute_detail_weights(
             if !pixel_is_effective(alpha_mask, index) {
                 continue;
             }
-            let center = luma_at(width, target, alpha_mask, x, y, None);
-            let left = luma_at(
+            let center_rgb = rgb_at(width, target, alpha_mask, x, y, None);
+            let left_rgb = rgb_at(
                 width,
                 target,
                 alpha_mask,
                 x.saturating_sub(1),
                 y,
-                Some(center),
+                Some(center_rgb),
             );
-            let right = luma_at(
+            let right_rgb = rgb_at(
                 width,
                 target,
                 alpha_mask,
                 (x + 1).min(width - 1),
                 y,
-                Some(center),
+                Some(center_rgb),
             );
-            let up = luma_at(
+            let up_rgb = rgb_at(
                 width,
                 target,
                 alpha_mask,
                 x,
                 y.saturating_sub(1),
-                Some(center),
+                Some(center_rgb),
             );
-            let down = luma_at(
+            let down_rgb = rgb_at(
                 width,
                 target,
                 alpha_mask,
                 x,
                 (y + 1).min(height - 1),
-                Some(center),
+                Some(center_rgb),
             );
-            let gx = right - left;
-            let gy = down - up;
-            weights[index] =
-                ((gx * gx + gy * gy).sqrt() / DETAIL_NORMALIZER).clamp(0.0, 1.0) as f32;
+            weights[index] = detail_weight(left_rgb, right_rgb, up_rgb, down_rgb) as f32;
         }
     }
     weights
@@ -99,22 +96,44 @@ pub(crate) fn detail_multiplier(detail_weights: &[f32], pixel_index: usize, boos
     1.0 + boost * detail_weights.get(pixel_index).copied().unwrap_or(0.0) as f64
 }
 
-fn luma_at(
+fn detail_weight(left: [f64; 3], right: [f64; 3], up: [f64; 3], down: [f64; 3]) -> f64 {
+    let luma_gx = luma(right) - luma(left);
+    let luma_gy = luma(down) - luma(up);
+    let luma_weight =
+        ((luma_gx * luma_gx + luma_gy * luma_gy).sqrt() / DETAIL_NORMALIZER).clamp(0.0, 1.0);
+
+    let rgb_gx_sq =
+        (right[0] - left[0]).powi(2) + (right[1] - left[1]).powi(2) + (right[2] - left[2]).powi(2);
+    let rgb_gy_sq =
+        (down[0] - up[0]).powi(2) + (down[1] - up[1]).powi(2) + (down[2] - up[2]).powi(2);
+    let rgb_weight =
+        ((rgb_gx_sq + rgb_gy_sq).sqrt() / (DETAIL_NORMALIZER * 3.0_f64.sqrt())).clamp(0.0, 1.0);
+
+    luma_weight.max(rgb_weight)
+}
+
+fn rgb_at(
     width: usize,
     target: &[u8],
     alpha_mask: Option<&[u8]>,
     x: usize,
     y: usize,
-    fallback: Option<f64>,
-) -> f64 {
+    fallback: Option<[f64; 3]>,
+) -> [f64; 3] {
     let index = y * width + x;
     if !pixel_is_effective(alpha_mask, index) {
-        return fallback.unwrap_or(0.0);
+        return fallback.unwrap_or([0.0, 0.0, 0.0]);
     }
     let offset = index * 3;
-    0.2126 * target[offset] as f64
-        + 0.7152 * target[offset + 1] as f64
-        + 0.0722 * target[offset + 2] as f64
+    [
+        target[offset] as f64,
+        target[offset + 1] as f64,
+        target[offset + 2] as f64,
+    ]
+}
+
+fn luma(rgb: [f64; 3]) -> f64 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
 fn pixel_is_effective(alpha_mask: Option<&[u8]>, index: usize) -> bool {
@@ -151,6 +170,27 @@ mod tests {
         assert!(weights[2] > 0.9);
         assert!(weights[3] > 0.9);
         assert_eq!(weights[0], 0.0);
+    }
+
+    #[test]
+    fn chroma_edge_creates_detail_weight_even_when_luma_is_close() {
+        let left = [0u8, 100, 0];
+        let right = [255u8, 24, 0];
+        let mut target = vec![0u8; 5 * 3 * 3];
+        for y in 0..3 {
+            for x in 0..5 {
+                let color = if x < 3 { left } else { right };
+                let offset = (y * 5 + x) * 3;
+                target[offset] = color[0];
+                target[offset + 1] = color[1];
+                target[offset + 2] = color[2];
+            }
+        }
+
+        let weights = compute_detail_weights(5, 3, &target, None);
+
+        assert!(weights[2] > 0.9);
+        assert!(weights[3] > 0.9);
     }
 
     #[test]

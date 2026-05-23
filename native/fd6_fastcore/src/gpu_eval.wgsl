@@ -62,20 +62,24 @@ fn unpack_a(pixel: u32) -> u32 {
   return (pixel >> 24u) & 255u;
 }
 
-fn target_luma(pixel: u32) -> f32 {
-  return 0.2126 * f32(unpack_r(pixel)) + 0.7152 * f32(unpack_g(pixel)) + 0.0722 * f32(unpack_b(pixel));
+fn target_rgb(pixel: u32) -> vec3<f32> {
+  return vec3<f32>(f32(unpack_r(pixel)), f32(unpack_g(pixel)), f32(unpack_b(pixel)));
 }
 
-fn target_luma_or_center(x: u32, y: u32, center: f32, has_alpha: bool) -> f32 {
+fn target_luma(rgb: vec3<f32>) -> f32 {
+  return 0.2126 * rgb.x + 0.7152 * rgb.y + 0.0722 * rgb.z;
+}
+
+fn target_rgb_or_center(x: u32, y: u32, center: vec3<f32>, has_alpha: bool) -> vec3<f32> {
   let pixel = target_pixels[pixel_offset(x, y)];
   if (has_alpha && unpack_a(pixel) == 0u) {
     return center;
   }
-  return target_luma(pixel);
+  return target_rgb(pixel);
 }
 
 fn target_detail_weight(x: u32, y: u32, target_px: u32, has_alpha: bool) -> f32 {
-  let center = target_luma(target_px);
+  let center = target_rgb(target_px);
   var left_x = x;
   var right_x = x;
   var up_y = y;
@@ -92,9 +96,17 @@ fn target_detail_weight(x: u32, y: u32, target_px: u32, has_alpha: bool) -> f32 
   if (y + 1u < params.dims.y) {
     down_y = y + 1u;
   }
-  let gx = target_luma_or_center(right_x, y, center, has_alpha) - target_luma_or_center(left_x, y, center, has_alpha);
-  let gy = target_luma_or_center(x, down_y, center, has_alpha) - target_luma_or_center(x, up_y, center, has_alpha);
-  return clamp(sqrt(gx * gx + gy * gy) / 96.0, 0.0, 1.0);
+  let left = target_rgb_or_center(left_x, y, center, has_alpha);
+  let right = target_rgb_or_center(right_x, y, center, has_alpha);
+  let up = target_rgb_or_center(x, up_y, center, has_alpha);
+  let down = target_rgb_or_center(x, down_y, center, has_alpha);
+  let luma_gx = target_luma(right) - target_luma(left);
+  let luma_gy = target_luma(down) - target_luma(up);
+  let luma_weight = clamp(sqrt(luma_gx * luma_gx + luma_gy * luma_gy) / 96.0, 0.0, 1.0);
+  let rgb_gx = right - left;
+  let rgb_gy = down - up;
+  let rgb_weight = clamp(sqrt(dot(rgb_gx, rgb_gx) + dot(rgb_gy, rgb_gy)) / (96.0 * 1.7320508), 0.0, 1.0);
+  return max(luma_weight, rgb_weight);
 }
 
 fn alpha_value(index: u32) -> u32 {

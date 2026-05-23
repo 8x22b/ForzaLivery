@@ -109,6 +109,37 @@ impl SearchOptions {
         }
         self.detail_boost * (0.65 + 0.35 * self.detail_progress)
     }
+
+    pub fn detail_focus_boost(&self) -> f64 {
+        let boost = self.effective_detail_boost();
+        if boost <= 0.0 {
+            return 0.0;
+        }
+        boost * (1.0 + self.micro_detail_chance())
+    }
+
+    pub fn micro_detail_chance(&self) -> f64 {
+        if !self.detail_phases || self.detail_boost <= 0.0 || self.detail_progress < 0.55 {
+            return 0.0;
+        }
+        if self.detail_progress >= 0.9 {
+            0.65
+        } else if self.detail_progress >= 0.75 {
+            0.45
+        } else {
+            0.25
+        }
+    }
+
+    pub fn micro_detail_size_scale(&self) -> f64 {
+        if self.detail_progress >= 0.9 {
+            0.1
+        } else if self.detail_progress >= 0.75 {
+            0.14
+        } else {
+            0.2
+        }
+    }
 }
 
 pub fn overpaint_multiplier(old_error_sq: f64, penalty: f64) -> f64 {
@@ -210,5 +241,18 @@ mod tests {
         assert!(early.effective_detail_boost() > 0.0);
         assert!(early.effective_detail_boost() < late.effective_detail_boost());
         assert_eq!(late.effective_detail_boost(), 1.4);
+    }
+
+    #[test]
+    fn micro_detail_phase_only_starts_late() {
+        let early = SearchOptions::new(None, 0, 0.4, true, 1.0, 2.4);
+        let mid = SearchOptions::new(None, 0, 0.6, true, 1.0, 2.4);
+        let late = SearchOptions::new(None, 0, 0.95, true, 1.0, 2.4);
+
+        assert_eq!(early.micro_detail_chance(), 0.0);
+        assert!(mid.micro_detail_chance() > 0.0);
+        assert!(mid.micro_detail_chance() < late.micro_detail_chance());
+        assert!(late.detail_focus_boost() > late.effective_detail_boost());
+        assert!(late.micro_detail_size_scale() < mid.micro_detail_size_scale());
     }
 }

@@ -14,16 +14,21 @@ impl FastCoreEngine {
     }
 
     pub fn sample_point_in_tile(&self, index: usize, rng: &mut SmallRng) -> (f64, f64) {
+        let (x0, y0, x1, y1) = self.tile_bounds(index);
+        (
+            rng.gen_range(x0 as f64..x1 as f64),
+            rng.gen_range(y0 as f64..y1 as f64),
+        )
+    }
+
+    pub fn tile_bounds(&self, index: usize) -> (usize, usize, usize, usize) {
         let tx = index % self.tiles_x;
         let ty = index / self.tiles_x;
         let x0 = tx * self.tile_size;
         let y0 = ty * self.tile_size;
         let x1 = ((tx + 1) * self.tile_size).min(self.width);
         let y1 = ((ty + 1) * self.tile_size).min(self.height);
-        (
-            rng.gen_range(x0 as f64..x1 as f64),
-            rng.gen_range(y0 as f64..y1 as f64),
-        )
+        (x0, y0, x1, y1)
     }
 
     pub fn recompute_all_tiles(&mut self) {
@@ -49,12 +54,7 @@ impl FastCoreEngine {
     }
 
     pub fn compute_tile_error(&self, index: usize) -> f64 {
-        let tx = index % self.tiles_x;
-        let ty = index / self.tiles_x;
-        let x0 = tx * self.tile_size;
-        let y0 = ty * self.tile_size;
-        let x1 = ((tx + 1) * self.tile_size).min(self.width);
-        let y1 = ((ty + 1) * self.tile_size).min(self.height);
+        let (x0, y0, x1, y1) = self.tile_bounds(index);
         let mut total = 0.0;
         for y in y0..y1 {
             for x in x0..x1 {
