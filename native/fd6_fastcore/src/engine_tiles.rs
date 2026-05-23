@@ -33,7 +33,9 @@ impl FastCoreEngine {
 
     pub fn recompute_all_tiles(&mut self) {
         for index in 0..self.tile_errors.len() {
-            self.tile_errors[index] = self.compute_tile_error(index);
+            let (error, detail_error) = self.compute_tile_scores(index);
+            self.tile_errors[index] = error;
+            self.tile_detail_errors[index] = detail_error;
         }
     }
 
@@ -48,23 +50,32 @@ impl FastCoreEngine {
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
                 let index = ty * self.tiles_x + tx;
-                self.tile_errors[index] = self.compute_tile_error(index);
+                let (error, detail_error) = self.compute_tile_scores(index);
+                self.tile_errors[index] = error;
+                self.tile_detail_errors[index] = detail_error;
             }
         }
     }
 
     pub fn compute_tile_error(&self, index: usize) -> f64 {
+        self.compute_tile_scores(index).0
+    }
+
+    fn compute_tile_scores(&self, index: usize) -> (f64, f64) {
         let (x0, y0, x1, y1) = self.tile_bounds(index);
         let mut total = 0.0;
+        let mut detail_total = 0.0;
         for y in y0..y1 {
             for x in x0..x1 {
                 if !self.pixel_is_effective(x, y) {
                     continue;
                 }
                 let idx = pixel_index(self.width, x, y);
-                total += pixel_sq_error(&self.target, &self.canvas, idx);
+                let error = pixel_sq_error(&self.target, &self.canvas, idx);
+                total += error;
+                detail_total += error * self.detail_weights[y * self.width + x] as f64;
             }
         }
-        total
+        (total, detail_total)
     }
 }

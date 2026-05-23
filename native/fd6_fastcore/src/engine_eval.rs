@@ -130,8 +130,13 @@ impl FastCoreEngine {
                     continue;
                 }
                 let idx = pixel_index(self.width, x, span.y);
-                let weight =
-                    detail_multiplier(&self.detail_weights, span.y * self.width + x, detail_boost);
+                let old_sq = pixel_sq_error(&self.target, &self.canvas, idx);
+                let weight = detail_multiplier(
+                    &self.detail_weights,
+                    span.y * self.width + x,
+                    detail_boost,
+                    old_sq,
+                );
                 rsum += weight * (self.target[idx] as f64 - inv_alpha * self.canvas[idx] as f64)
                     / alpha_f;
                 gsum += weight
@@ -190,6 +195,7 @@ impl FastCoreEngine {
                         &self.detail_weights,
                         span.y * self.width + x,
                         detail_boost,
+                        old_sq,
                     );
             }
         }

@@ -6,9 +6,12 @@ use rand::{Rng, SeedableRng};
 use rayon::prelude::*;
 
 use crate::engine::FastCoreEngine;
-use crate::engine_math::{best_scored_candidate, compare_scored_candidates, select_shape_kinds};
+use crate::engine_math::{
+    best_scored_candidate, compare_scored_candidates, pixel_index, pixel_sq_error,
+    select_shape_kinds,
+};
 use crate::search_options::SearchOptions;
-use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeKind, ShapeRecord};
+use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeRecord};
 
 impl FastCoreEngine {
     pub(crate) fn step_impl(
@@ -21,40 +24,27 @@ impl FastCoreEngine {
         options: &SearchOptions,
     ) -> PyResult<Option<PyObject>> {
         let kinds = select_shape_kinds(&shape_types);
-        let detail_kinds = detail_kind_pool(&kinds);
         let initial_budget = random_samples.max(1);
         let mut rng = SmallRng::seed_from_u64(seed);
 
         let mut population = Vec::with_capacity(initial_budget);
         for _ in 0..initial_budget {
-            let use_micro_detail = rng.gen_bool(options.micro_detail_chance());
-            let kind = choose_kind(&kinds, &detail_kinds, &mut rng, use_micro_detail)?;
+            let kind = *kinds
+                .choose(&mut rng)
+                .ok_or_else(|| PyRuntimeError::new_err("shape kind pool unexpectedly empty"))?;
             let focus = self.sample_focus_point(
                 &mut rng,
                 options.global_focus_chance(),
-                options.detail_focus_boost(),
-                use_micro_detail,
+                options.effective_detail_boost(),
             );
-            let shape = if use_micro_detail {
-                ShapeRecord::random_detail_scaled(
-                    kind,
-                    &mut rng,
-                    self.width,
-                    self.height,
-                    focus,
-                    options.micro_detail_size_scale(),
-                )
-            } else {
-                ShapeRecord::random_scaled(
-                    kind,
-                    &mut rng,
-                    self.width,
-                    self.height,
-                    focus,
-                    options.random_size_scale(),
-                )
-            };
-            population.push(shape);
+            population.push(ShapeRecord::random_scaled(
+                kind,
+                &mut rng,
+                self.width,
+                self.height,
+                focus,
+                options.random_size_scale(),
+            ));
         }
 
         let mut evaluated = self.evaluate_population_scores(population, options);
@@ -206,13 +196,7 @@ impl FastCoreEngine {
         rng: &mut SmallRng,
         global_chance: f64,
         detail_boost: f64,
-        use_micro_detail: bool,
     ) -> (f64, f64) {
-        let global_chance = if use_micro_detail {
-            global_chance * 0.35
-        } else {
-            global_chance
-        };
         if rng.gen_bool(global_chance.clamp(0.0, 1.0)) {
             return self.sample_global_point(rng);
         }
@@ -233,20 +217,20 @@ impl FastCoreEngine {
                 continue;
             }
             if pick <= weight {
-                return self.sample_point_in_tile_for_mode(index, rng, use_micro_detail);
+                return self.sample_detail_point_in_tile(index, rng, boost);
             }
             pick -= weight;
         }
         self.sample_global_point(rng)
     }
 
-    fn sample_point_in_tile_for_mode(
+    fn sample_detail_point_in_tile(
         &self,
         index: usize,
         rng: &mut SmallRng,
-        use_micro_detail: bool,
+        detail_boost: f64,
     ) -> (f64, f64) {
-        if !use_micro_detail {
+        if detail_boost <= 0.0 {
             return self.sample_point_in_tile(index, rng);
         }
         let (x0, y0, x1, y1) = self.tile_bounds(index);
@@ -257,7 +241,17 @@ impl FastCoreEngine {
         for _ in 0..16 {
             let x = rng.gen_range(x0..x1);
             let y = rng.gen_range(y0..y1);
-            let weight = self.detail_weights[y * self.width + x];
+            if !self.pixel_is_effective(x, y) {
+                continue;
+            }
+            let pixel = y * self.width + x;
+            let idx = pixel_index(self.width, x, y);
+            let residual = crate::engine_detail::detail_residual_factor(pixel_sq_error(
+                &self.target,
+                &self.canvas,
+                idx,
+            ));
+            let weight = self.detail_weights[pixel] as f64 * residual;
             if best
                 .map(|(_, _, best_weight)| weight > best_weight)
                 .unwrap_or(true)
@@ -266,10 +260,10 @@ impl FastCoreEngine {
             }
         }
         if let Some((x, y, weight)) = best {
-            if weight > 0.0 {
+            if weight > 0.05 {
                 return (
-                    (x as f64 + rng.gen_range(0.0..1.0)).min(self.width as f64 - 0.001),
-                    (y as f64 + rng.gen_range(0.0..1.0)).min(self.height as f64 - 0.001),
+                    x as f64 + rng.gen_range(0.0..1.0),
+                    y as f64 + rng.gen_range(0.0..1.0),
                 );
             }
         }
@@ -283,45 +277,13 @@ impl FastCoreEngine {
             .copied()
             .unwrap_or(0.0)
             .max(0.0);
-        error.max(0.0) * (1.0 + detail_boost * detail_weight)
+        let detail_error = self
+            .tile_detail_errors
+            .get(index)
+            .copied()
+            .unwrap_or(0.0)
+            .max(0.0);
+        error.max(0.0) * (1.0 + 0.25 * detail_boost * detail_weight)
+            + detail_error * detail_boost * 3.0
     }
-}
-
-fn detail_kind_pool(kinds: &[ShapeKind]) -> Vec<ShapeKind> {
-    let mut pool = Vec::new();
-    push_kind_weighted(&mut pool, kinds, ShapeKind::Line, 7);
-    push_kind_weighted(&mut pool, kinds, ShapeKind::RotatedRectangle, 5);
-    push_kind_weighted(&mut pool, kinds, ShapeKind::RotatedEllipse, 3);
-    push_kind_weighted(&mut pool, kinds, ShapeKind::Triangle, 2);
-    push_kind_weighted(&mut pool, kinds, ShapeKind::Ellipse, 1);
-    push_kind_weighted(&mut pool, kinds, ShapeKind::Circle, 1);
-    push_kind_weighted(&mut pool, kinds, ShapeKind::Rectangle, 1);
-    pool
-}
-
-fn push_kind_weighted(
-    pool: &mut Vec<ShapeKind>,
-    kinds: &[ShapeKind],
-    kind: ShapeKind,
-    count: usize,
-) {
-    if kinds.contains(&kind) {
-        pool.extend(std::iter::repeat(kind).take(count));
-    }
-}
-
-fn choose_kind(
-    kinds: &[ShapeKind],
-    detail_kinds: &[ShapeKind],
-    rng: &mut SmallRng,
-    use_micro_detail: bool,
-) -> PyResult<ShapeKind> {
-    let pool = if use_micro_detail && !detail_kinds.is_empty() {
-        detail_kinds
-    } else {
-        kinds
-    };
-    pool.choose(rng)
-        .copied()
-        .ok_or_else(|| PyRuntimeError::new_err("shape kind pool unexpectedly empty"))
 }

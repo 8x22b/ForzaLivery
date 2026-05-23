@@ -109,6 +109,19 @@ fn target_detail_weight(x: u32, y: u32, target_px: u32, has_alpha: bool) -> f32 
   return max(luma_weight, rgb_weight);
 }
 
+fn detail_residual_factor(old_error: f32) -> f32 {
+  let start = max(params.scoring.w, 0.0);
+  let full = max(params.scoring.y, start + 1.0);
+  return clamp((old_error - start) / (full - start), 0.0, 1.0);
+}
+
+fn residual_detail_multiplier(x: u32, y: u32, target_px: u32, has_alpha: bool, old_error: f32) -> f32 {
+  if (params.scoring.z <= 0.0) {
+    return 1.0;
+  }
+  return 1.0 + params.scoring.z * target_detail_weight(x, y, target_px, has_alpha) * detail_residual_factor(old_error);
+}
+
 fn alpha_value(index: u32) -> u32 {
   switch index {
     case 0u: { return params.alpha0.x; }
@@ -264,14 +277,9 @@ fn main(
     let cr = f32(unpack_r(current_px));
     let cg = f32(unpack_g(current_px));
     let cb = f32(unpack_b(current_px));
-    old_error = old_error
-      + (tr - cr) * (tr - cr)
-      + (tg - cg) * (tg - cg)
-      + (tb - cb) * (tb - cb);
-    var detail_multiplier = 1.0;
-    if (params.scoring.z > 0.0) {
-      detail_multiplier = 1.0 + params.scoring.z * target_detail_weight(x, y, target_px, has_alpha);
-    }
+    let old_px_error = (tr - cr) * (tr - cr) + (tg - cg) * (tg - cg) + (tb - cb) * (tb - cb);
+    old_error = old_error + old_px_error;
+    let detail_multiplier = residual_detail_multiplier(x, y, target_px, has_alpha, old_px_error);
     target_rsum = target_rsum + tr * detail_multiplier;
     target_gsum = target_gsum + tg * detail_multiplier;
     target_bsum = target_bsum + tb * detail_multiplier;
@@ -377,10 +385,7 @@ fn main(
     let cgf = f32(cg);
     let cbf = f32(cb);
     let old_px_error = (tr - crf) * (tr - crf) + (tg - cgf) * (tg - cgf) + (tb - cbf) * (tb - cbf);
-    var detail_multiplier = 1.0;
-    if (params.scoring.z > 0.0) {
-      detail_multiplier = 1.0 + params.scoring.z * target_detail_weight(x, y, target_px, has_alpha);
-    }
+    let detail_multiplier = residual_detail_multiplier(x, y, target_px, has_alpha, old_px_error);
 
     if (shared_counts.z > 0u) {
       improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]));

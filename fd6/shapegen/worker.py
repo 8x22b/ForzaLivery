@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 from PySide6.QtCore import QObject, QThread, Signal
 
+from fd6.shapegen.alpha_mask import clean_sticker_alpha_mask
 from fd6.shapegen.engine import Engine, EngineConfig
 from fd6.shapegen.layering import order_shapes_for_output
 from fd6.shapegen.profile import Profile
@@ -87,7 +88,7 @@ class GenerationWorker(QObject):
                     # (transparent areas keep whatever RGB they had — we ignore them via the mask)
                     arr_rgba = np.asarray(rgba, dtype=np.uint8)
                     img = Image.fromarray(arr_rgba[:, :, :3], "RGB")
-                    alpha_mask = arr_rgba[:, :, 3].copy()  # H x W, 0 = transparent, 255 = opaque
+                    alpha_mask = clean_sticker_alpha_mask(arr_rgba[:, :, 3].copy())
                 else:
                     # Default: composite onto white to avoid leaking under-transparent RGB junk
                     bg = Image.new("RGB", rgba.size, (255, 255, 255))

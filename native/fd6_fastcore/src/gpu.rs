@@ -545,7 +545,7 @@ fn make_eval_params(
             overpaint_penalty.max(1.0) as f32,
             OVERPAINT_PROTECT_ERROR_SQ as f32,
             detail_boost.max(0.0) as f32,
-            0.0,
+            256.0,
         ],
     }
 }
@@ -647,6 +647,7 @@ mod tests {
         approx_eq(params.scoring[0], 2.5);
         approx_eq(params.scoring[1], OVERPAINT_PROTECT_ERROR_SQ as f32);
         approx_eq(params.scoring[2], 1.25);
+        approx_eq(params.scoring[3], 256.0);
     }
 
     #[test]

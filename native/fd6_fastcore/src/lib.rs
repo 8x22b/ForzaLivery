@@ -8,7 +8,6 @@ mod geometry;
 mod gpu;
 mod pyshape;
 mod search_options;
-mod shape_detail;
 mod types;
 
 use engine::FastCoreEngine;

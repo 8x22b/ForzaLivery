@@ -1,6 +1,8 @@
 use crate::engine_math::div_ceil;
 
 const DETAIL_NORMALIZER: f64 = 96.0;
+const DETAIL_RESIDUAL_START: f64 = 256.0;
+const DETAIL_RESIDUAL_FULL: f64 = 4096.0;
 
 pub(crate) fn compute_detail_weights(
     width: usize,
@@ -89,11 +91,22 @@ pub(crate) fn compute_tile_detail_weights(
     tile_weights
 }
 
-pub(crate) fn detail_multiplier(detail_weights: &[f32], pixel_index: usize, boost: f64) -> f64 {
+pub(crate) fn detail_multiplier(
+    detail_weights: &[f32],
+    pixel_index: usize,
+    boost: f64,
+    old_error_sq: f64,
+) -> f64 {
     if boost <= 0.0 {
         return 1.0;
     }
-    1.0 + boost * detail_weights.get(pixel_index).copied().unwrap_or(0.0) as f64
+    let detail = detail_weights.get(pixel_index).copied().unwrap_or(0.0) as f64;
+    1.0 + boost * detail * detail_residual_factor(old_error_sq)
+}
+
+pub(crate) fn detail_residual_factor(old_error_sq: f64) -> f64 {
+    ((old_error_sq - DETAIL_RESIDUAL_START) / (DETAIL_RESIDUAL_FULL - DETAIL_RESIDUAL_START))
+        .clamp(0.0, 1.0)
 }
 
 fn detail_weight(left: [f64; 3], right: [f64; 3], up: [f64; 3], down: [f64; 3]) -> f64 {
@@ -219,7 +232,22 @@ mod tests {
     fn detail_multiplier_is_one_without_boost() {
         let weights = vec![0.5];
 
-        assert_eq!(detail_multiplier(&weights, 0, 0.0), 1.0);
-        assert_eq!(detail_multiplier(&weights, 0, 2.0), 2.0);
+        assert_eq!(
+            detail_multiplier(&weights, 0, 0.0, DETAIL_RESIDUAL_FULL),
+            1.0
+        );
+        assert_eq!(
+            detail_multiplier(&weights, 0, 2.0, DETAIL_RESIDUAL_FULL),
+            2.0
+        );
+        assert_eq!(detail_multiplier(&weights, 0, 2.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn residual_factor_gates_low_error_detail_boost() {
+        assert_eq!(detail_residual_factor(0.0), 0.0);
+        assert_eq!(detail_residual_factor(DETAIL_RESIDUAL_START), 0.0);
+        assert!(detail_residual_factor(DETAIL_RESIDUAL_FULL * 0.5) > 0.0);
+        assert_eq!(detail_residual_factor(DETAIL_RESIDUAL_FULL), 1.0);
     }
 }
