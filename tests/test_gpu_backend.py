@@ -123,3 +123,31 @@ def test_gpu_backend_handles_alpha_mask_generation() -> None:
     assert engine.backend in {"cpu", "gpu"}
     assert len(engine.shapes) <= profile.stop_at
     assert done.rms <= engine.start_rms
+
+
+def test_gpu_backend_handles_variable_alpha_line_search() -> None:
+    target = np.full((40, 40, 3), 230, dtype=np.uint8)
+    target[19:21, 5:35] = 5
+    profile = Profile(
+        name="gpu-lines",
+        compute_backend="gpu",
+        stop_at=3,
+        random_samples=80,
+        mutated_samples=20,
+        alpha_values=[96, 255],
+        detail_phases=True,
+        local_refine_samples=12,
+        preview_every=3,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        shape_types=["line"],
+    )
+
+    engine, done = _run_engine(profile, target=target)
+
+    assert engine.backend in {"cpu", "gpu"}
+    assert done.rms <= engine.start_rms
+    assert engine.shapes
+    assert {shape.color[3] for shape in engine.shapes}.issubset({96, 255})
+    assert {shape.type_name for shape in engine.shapes} == {"rotated_rectangle"}

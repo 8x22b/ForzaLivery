@@ -6,6 +6,7 @@ mod engine_tiles;
 mod geometry;
 mod gpu;
 mod pyshape;
+mod search_options;
 mod types;
 
 use engine::FastCoreEngine;

@@ -18,6 +18,7 @@ SHAPE_TYPE_CHOICES = [
     ("triangle", "Triangle"),
     ("rectangle", "Rectangle"),
     ("rotated_rectangle", "Rotated Rectangle"),
+    ("line", "Thin Line (rectangle)"),
 ]
 
 BACKEND_CHOICES = [

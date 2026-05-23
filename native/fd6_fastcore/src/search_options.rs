@@ -1,0 +1,132 @@
+pub const MAX_ALPHA_VALUES: usize = 8;
+const DEFAULT_ALPHA: u8 = 128;
+
+#[derive(Clone, Debug)]
+pub struct SearchOptions {
+    pub alpha_values: Vec<u8>,
+    pub local_refine_samples: usize,
+    pub detail_progress: f64,
+    pub detail_phases: bool,
+}
+
+impl SearchOptions {
+    pub fn new(
+        alpha_values: Option<Vec<u8>>,
+        local_refine_samples: usize,
+        detail_progress: f64,
+        detail_phases: bool,
+    ) -> Self {
+        Self {
+            alpha_values: sanitize_alpha_values(alpha_values.unwrap_or_default()),
+            local_refine_samples,
+            detail_progress: detail_progress.clamp(0.0, 1.0),
+            detail_phases,
+        }
+    }
+
+    pub fn default_scoring() -> Self {
+        Self {
+            alpha_values: vec![DEFAULT_ALPHA],
+            local_refine_samples: 0,
+            detail_progress: 0.0,
+            detail_phases: false,
+        }
+    }
+
+    pub fn random_size_scale(&self) -> f64 {
+        if !self.detail_phases {
+            return 1.0;
+        }
+        if self.detail_progress >= 0.85 {
+            0.32
+        } else if self.detail_progress >= 0.45 {
+            0.62
+        } else {
+            1.0
+        }
+    }
+
+    pub fn mutation_scale(&self) -> f64 {
+        if !self.detail_phases {
+            return 1.0;
+        }
+        if self.detail_progress >= 0.85 {
+            0.35
+        } else if self.detail_progress >= 0.45 {
+            0.65
+        } else {
+            1.0
+        }
+    }
+
+    pub fn local_mutation_scale(&self) -> f64 {
+        if !self.detail_phases {
+            return 0.45;
+        }
+        if self.detail_progress >= 0.85 {
+            0.22
+        } else if self.detail_progress >= 0.45 {
+            0.35
+        } else {
+            0.5
+        }
+    }
+
+    pub fn global_focus_chance(&self) -> f64 {
+        if self.detail_phases && self.detail_progress >= 0.65 {
+            0.08
+        } else {
+            0.2
+        }
+    }
+}
+
+fn sanitize_alpha_values(values: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len().min(MAX_ALPHA_VALUES));
+    for value in values {
+        if value == 0 || out.contains(&value) {
+            continue;
+        }
+        out.push(value);
+        if out.len() == MAX_ALPHA_VALUES {
+            break;
+        }
+    }
+    if out.is_empty() {
+        out.push(DEFAULT_ALPHA);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_options_keep_default_alpha_when_empty() {
+        let options = SearchOptions::new(Some(Vec::new()), 0, 0.0, false);
+
+        assert_eq!(options.alpha_values, vec![DEFAULT_ALPHA]);
+    }
+
+    #[test]
+    fn search_options_deduplicate_and_limit_alphas() {
+        let options = SearchOptions::new(
+            Some(vec![96, 128, 128, 180, 220, 255, 64, 32, 16, 8]),
+            0,
+            0.0,
+            false,
+        );
+
+        assert_eq!(options.alpha_values, vec![96, 128, 180, 220, 255, 64, 32, 16]);
+    }
+
+    #[test]
+    fn detail_phase_reduces_late_shape_scale() {
+        let early = SearchOptions::new(None, 0, 0.1, true);
+        let late = SearchOptions::new(None, 0, 0.9, true);
+
+        assert!(late.random_size_scale() < early.random_size_scale());
+        assert!(late.mutation_scale() < early.mutation_scale());
+    }
+}

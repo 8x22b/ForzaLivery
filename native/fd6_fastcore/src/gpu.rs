@@ -1,9 +1,9 @@
 use crate::engine_math::{pack_rgb, pack_rgb_pixels};
+use crate::search_options::MAX_ALPHA_VALUES;
 use crate::types::{ScoredCandidate, ShapeRecord};
 use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
-const FIXED_ALPHA: u8 = 128;
 const MIN_SHAPE_DIM: f32 = 0.000001;
 pub enum SearchBackend {
     Cpu,
@@ -89,9 +89,7 @@ impl GpuBatchScorer {
         });
         let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fd6_gpu_params"),
-            contents: bytes_of(&EvalParams {
-                dims: [width as u32, height as u32, 0, alpha_present],
-            }),
+            contents: bytes_of(&make_eval_params(width, height, 0, alpha_present, &[128])),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -152,6 +150,7 @@ impl GpuBatchScorer {
         shapes: &[ShapeRecord],
         canvas_packed: &[u32],
         canvas_revision: u64,
+        alpha_values: &[u8],
     ) -> Result<Vec<ScoredCandidate>, String> {
         if shapes.is_empty() {
             return Ok(Vec::new());
@@ -177,14 +176,13 @@ impl GpuBatchScorer {
         self.queue.write_buffer(
             &self.params_buffer,
             0,
-            bytes_of(&EvalParams {
-                dims: [
-                    self.width as u32,
-                    self.height as u32,
-                    gpu_candidates.len() as u32,
-                    self.alpha_present,
-                ],
-            }),
+            bytes_of(&make_eval_params(
+                self.width,
+                self.height,
+                gpu_candidates.len(),
+                self.alpha_present,
+                alpha_values,
+            )),
         );
 
         let mut encoder = self
@@ -310,6 +308,9 @@ impl GpuBuffers {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct EvalParams {
     dims: [u32; 4],
+    settings: [u32; 4],
+    alpha0: [u32; 4],
+    alpha1: [u32; 4],
 }
 
 #[repr(C)]
@@ -416,6 +417,31 @@ impl GpuCandidate {
                     meta: [4, 0, 0, 0],
                 }
             }
+            ShapeRecord::Line {
+                x,
+                y,
+                half_len,
+                half_thickness,
+                angle,
+            } => {
+                let (sin_a, cos_a) = (*angle as f32).to_radians().sin_cos();
+                Self {
+                    params0: [
+                        *x as f32,
+                        *y as f32,
+                        *half_len as f32,
+                        *half_thickness as f32,
+                    ],
+                    params1: [cos_a, sin_a, 0.0, 0.0],
+                    bbox: [
+                        bbox.x0 as u32,
+                        bbox.y0 as u32,
+                        bbox.x1 as u32,
+                        bbox.y1 as u32,
+                    ],
+                    meta: [6, 0, 0, 0],
+                }
+            }
             ShapeRecord::Triangle {
                 x1,
                 y1,
@@ -453,10 +479,53 @@ impl GpuResult {
                 self.color[0].min(255) as u8,
                 self.color[1].min(255) as u8,
                 self.color[2].min(255) as u8,
-                FIXED_ALPHA,
+                self.color[3].clamp(1, 255) as u8,
             ],
             improvement: self.header[0] as f64,
         })
+    }
+}
+
+fn make_eval_params(
+    width: usize,
+    height: usize,
+    candidate_count: usize,
+    alpha_present: u32,
+    alpha_values: &[u8],
+) -> EvalParams {
+    let mut packed_alphas = [0u32; MAX_ALPHA_VALUES];
+    let mut count = 0usize;
+    for alpha in alpha_values.iter().copied().filter(|value| *value > 0) {
+        if count == MAX_ALPHA_VALUES {
+            break;
+        }
+        packed_alphas[count] = u32::from(alpha);
+        count += 1;
+    }
+    if count == 0 {
+        packed_alphas[0] = 128;
+        count = 1;
+    }
+    EvalParams {
+        dims: [
+            width as u32,
+            height as u32,
+            candidate_count as u32,
+            alpha_present,
+        ],
+        settings: [count as u32, 0, 0, 0],
+        alpha0: [
+            packed_alphas[0],
+            packed_alphas[1],
+            packed_alphas[2],
+            packed_alphas[3],
+        ],
+        alpha1: [
+            packed_alphas[4],
+            packed_alphas[5],
+            packed_alphas[6],
+            packed_alphas[7],
+        ],
     }
 }
 fn bind_group_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -544,5 +613,34 @@ mod tests {
         approx_eq(candidate.params1[1], 1.0);
         approx_eq(candidate.params1[2], 0.25);
         approx_eq(candidate.params1[3], 0.125);
+    }
+
+    #[test]
+    fn eval_params_pack_alpha_values_for_shader_vecs() {
+        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255]);
+
+        assert_eq!(params.dims, [16, 24, 3, 0]);
+        assert_eq!(params.settings[0], 5);
+        assert_eq!(params.alpha0, [96, 128, 180, 220]);
+        assert_eq!(params.alpha1, [255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn line_candidate_uses_rotated_rectangle_gpu_path() {
+        let candidate = GpuCandidate::from_shape(
+            &ShapeRecord::Line {
+                x: 10.0,
+                y: 11.0,
+                half_len: 12.0,
+                half_thickness: 1.5,
+                angle: 0.0,
+            },
+            64,
+            64,
+        );
+
+        assert_eq!(candidate.meta[0], 6);
+        approx_eq(candidate.params0[2], 12.0);
+        approx_eq(candidate.params0[3], 1.5);
     }
 }

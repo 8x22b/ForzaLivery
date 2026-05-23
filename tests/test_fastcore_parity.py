@@ -91,6 +91,19 @@ def test_fastcore_rejects_shape_that_bleeds_outside_sticker_mask():
         core.evaluate_shape(shape.to_json())
 
 
+def test_fastcore_line_search_exports_forza_rectangle():
+    target = np.full((40, 40, 3), 230, dtype=np.uint8)
+    target[19:21, 5:35] = 10
+    core, _masked_target, _initial = _make_core(target)
+
+    record = core.step(["line"], 80, 20, 123, 12, 0.95, True, [128, 255])
+
+    assert record is not None
+    assert record["type"] == "rotated_rectangle"
+    assert record["hh"] <= 8.0
+    assert record["color"][3] in (128, 255)
+
+
 def test_engine_stops_early_when_residual_is_saturated():
     target = np.full((24, 24, 3), 64, dtype=np.uint8)
     profile = Profile(

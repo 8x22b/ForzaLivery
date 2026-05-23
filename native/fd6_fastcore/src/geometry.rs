@@ -44,6 +44,22 @@ pub fn rasterize_shape(shape: &ShapeRecord, width: usize, height: usize) -> (Vec
             let yr = -sin_a * dx + cos_a * dy;
             xr.abs() <= *hw && yr.abs() <= *hh
         }),
+        ShapeRecord::Line {
+            x,
+            y,
+            half_len,
+            half_thickness,
+            angle,
+        } => rasterize_bbox(bbox, |px, py| {
+            let dx = px as f64 - x;
+            let dy = py as f64 - y;
+            let rad = angle.to_radians();
+            let cos_a = rad.cos();
+            let sin_a = rad.sin();
+            let xr = cos_a * dx + sin_a * dy;
+            let yr = -sin_a * dx + cos_a * dy;
+            xr.abs() <= *half_len && yr.abs() <= *half_thickness
+        }),
         ShapeRecord::Triangle {
             x1,
             y1,

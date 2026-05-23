@@ -6,11 +6,22 @@ from fd6.shapegen.profile import Profile, list_bundled_profiles, load_profile, l
 
 
 def test_profile_roundtrip_preserves_compute_backend() -> None:
-    profile = Profile(name="gpu", compute_backend="gpu", stop_at=42, shape_types=["circle"])
+    profile = Profile(
+        name="gpu",
+        compute_backend="gpu",
+        stop_at=42,
+        shape_types=["circle"],
+        alpha_values=[96, 180, 255],
+        detail_phases=True,
+        local_refine_samples=120,
+    )
     loaded = load_profile("gpu", profile.to_ini())
     assert loaded.compute_backend == "gpu"
     assert loaded.stop_at == 42
     assert loaded.shape_types == ["circle"]
+    assert loaded.alpha_values == [96, 180, 255]
+    assert loaded.detail_phases is True
+    assert loaded.local_refine_samples == 120
 
 
 def test_load_profile_rejects_unknown_compute_backend() -> None:
@@ -27,6 +38,14 @@ def test_load_profile_defaults_to_gpu_backend() -> None:
     loaded = load_profile("minimal", "[profile]\nstopAt=1500\n")
 
     assert loaded.compute_backend == "gpu"
+    assert loaded.alpha_values == [128]
+    assert loaded.detail_phases is False
+    assert loaded.local_refine_samples == 0
+
+
+def test_load_profile_rejects_invalid_alpha_values() -> None:
+    with pytest.raises(ValueError):
+        load_profile("bad-alpha", "[profile]\nalphaValues=0,128\n")
 
 
 def test_bundled_1500_quality_presets_load() -> None:
@@ -54,7 +73,10 @@ def test_bundled_1500_quality_presets_load() -> None:
     assert presets["1500_anime_quality"].random_samples >= 10000
     assert presets["1500_anime_quality"].mutated_samples >= 2500
     assert presets["1500_anime_quality"].preview_every >= 10
-    assert {"rotated_ellipse", "ellipse", "rotated_rectangle", "triangle"}.issubset(
+    assert presets["1500_anime_quality"].alpha_values == [96, 128, 180, 220, 255]
+    assert presets["1500_anime_quality"].detail_phases is True
+    assert presets["1500_anime_quality"].local_refine_samples >= 800
+    assert {"rotated_ellipse", "ellipse", "rotated_rectangle", "line", "triangle"}.issubset(
         presets["1500_anime_quality"].shape_types
     )
     assert "rotated_rectangle" in presets["1500_sharp_detail"].shape_types

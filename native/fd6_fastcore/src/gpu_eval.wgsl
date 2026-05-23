@@ -13,6 +13,9 @@ struct CandidateOutput {
 
 struct EvalParams {
   dims: vec4<u32>,
+  settings: vec4<u32>,
+  alpha0: vec4<u32>,
+  alpha1: vec4<u32>,
 }
 
 @group(0) @binding(0) var<storage, read> target_pixels: array<u32>;
@@ -21,19 +24,23 @@ struct EvalParams {
 @group(0) @binding(3) var<storage, read_write> results: array<CandidateOutput>;
 @group(0) @binding(4) var<uniform> params: EvalParams;
 
-const FIXED_ALPHA: u32 = 128u;
 const OVERLAP_NUMERATOR: u32 = 995u;
 const OVERLAP_DENOMINATOR: u32 = 1000u;
 const WORKGROUP_SIZE: u32 = 128u;
+const MAX_ALPHA_VALUES: u32 = 8u;
 
-var<workgroup> partial_rsum: array<f32, 128>;
-var<workgroup> partial_gsum: array<f32, 128>;
-var<workgroup> partial_bsum: array<f32, 128>;
+var<workgroup> partial_target_rsum: array<f32, 128>;
+var<workgroup> partial_target_gsum: array<f32, 128>;
+var<workgroup> partial_target_bsum: array<f32, 128>;
+var<workgroup> partial_canvas_rsum: array<f32, 128>;
+var<workgroup> partial_canvas_gsum: array<f32, 128>;
+var<workgroup> partial_canvas_bsum: array<f32, 128>;
 var<workgroup> partial_old_error: array<f32, 128>;
-var<workgroup> partial_improvement: array<f32, 128>;
+var<workgroup> partial_new_error0: array<vec4<f32>, 128>;
+var<workgroup> partial_new_error1: array<vec4<f32>, 128>;
 var<workgroup> partial_body_count: array<u32, 128>;
 var<workgroup> partial_effective_count: array<u32, 128>;
-var<workgroup> shared_color: vec4<u32>;
+var<workgroup> shared_colors: array<vec4<u32>, 8>;
 var<workgroup> shared_counts: vec4<u32>;
 var<workgroup> shared_old_error: f32;
 
@@ -53,8 +60,28 @@ fn unpack_a(pixel: u32) -> u32 {
   return (pixel >> 24u) & 255u;
 }
 
-fn blend_channel(current: u32, source: u32) -> u32 {
-  return (FIXED_ALPHA * source + (255u - FIXED_ALPHA) * current) / 255u;
+fn alpha_value(index: u32) -> u32 {
+  switch index {
+    case 0u: { return params.alpha0.x; }
+    case 1u: { return params.alpha0.y; }
+    case 2u: { return params.alpha0.z; }
+    case 3u: { return params.alpha0.w; }
+    case 4u: { return params.alpha1.x; }
+    case 5u: { return params.alpha1.y; }
+    case 6u: { return params.alpha1.z; }
+    default: { return params.alpha1.w; }
+  }
+}
+
+fn blend_channel(current: u32, source: u32, alpha: u32) -> u32 {
+  return (alpha * source + (255u - alpha) * current) / 255u;
+}
+
+fn color_error(tr: f32, tg: f32, tb: f32, cr: u32, cg: u32, cb: u32, color: vec4<u32>) -> f32 {
+  let nr = f32(blend_channel(cr, color.x, color.w));
+  let ng = f32(blend_channel(cg, color.y, color.w));
+  let nb = f32(blend_channel(cb, color.z, color.w));
+  return (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
 }
 
 fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
@@ -108,6 +135,15 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
       let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
       return !(has_neg && has_pos);
     }
+    case 6u: {
+      let dx = x - shape.params0.x;
+      let dy = y - shape.params0.y;
+      let cos_a = shape.params1.x;
+      let sin_a = shape.params1.y;
+      let xr = cos_a * dx + sin_a * dy;
+      let yr = -sin_a * dx + cos_a * dy;
+      return abs(xr) <= shape.params0.z && abs(yr) <= shape.params0.w;
+    }
     default: {
       return false;
     }
@@ -137,15 +173,16 @@ fn main(
   let bbox_width = shape.bbox.z - shape.bbox.x;
   let bbox_height = shape.bbox.w - shape.bbox.y;
   let bbox_area = bbox_width * bbox_height;
-  var rsum = 0.0;
-  var gsum = 0.0;
-  var bsum = 0.0;
+  var target_rsum = 0.0;
+  var target_gsum = 0.0;
+  var target_bsum = 0.0;
+  var canvas_rsum = 0.0;
+  var canvas_gsum = 0.0;
+  var canvas_bsum = 0.0;
   var old_error = 0.0;
   var body_count = 0u;
   var effective_count = 0u;
   let has_alpha = params.dims.w == 1u;
-  let alpha_f = f32(FIXED_ALPHA) / 255.0;
-  let inv_alpha = 1.0 - alpha_f;
 
   for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
     let x = shape.bbox.x + (pixel % bbox_width);
@@ -170,15 +207,21 @@ fn main(
       + (tr - cr) * (tr - cr)
       + (tg - cg) * (tg - cg)
       + (tb - cb) * (tb - cb);
-    rsum = rsum + (tr - inv_alpha * cr) / alpha_f;
-    gsum = gsum + (tg - inv_alpha * cg) / alpha_f;
-    bsum = bsum + (tb - inv_alpha * cb) / alpha_f;
+    target_rsum = target_rsum + tr;
+    target_gsum = target_gsum + tg;
+    target_bsum = target_bsum + tb;
+    canvas_rsum = canvas_rsum + cr;
+    canvas_gsum = canvas_gsum + cg;
+    canvas_bsum = canvas_bsum + cb;
     effective_count = effective_count + 1u;
   }
 
-  partial_rsum[lane] = rsum;
-  partial_gsum[lane] = gsum;
-  partial_bsum[lane] = bsum;
+  partial_target_rsum[lane] = target_rsum;
+  partial_target_gsum[lane] = target_gsum;
+  partial_target_bsum[lane] = target_bsum;
+  partial_canvas_rsum[lane] = canvas_rsum;
+  partial_canvas_gsum[lane] = canvas_gsum;
+  partial_canvas_bsum[lane] = canvas_bsum;
   partial_old_error[lane] = old_error;
   partial_body_count[lane] = body_count;
   partial_effective_count[lane] = effective_count;
@@ -190,9 +233,12 @@ fn main(
       break;
     }
     if (lane < stride) {
-      partial_rsum[lane] = partial_rsum[lane] + partial_rsum[lane + stride];
-      partial_gsum[lane] = partial_gsum[lane] + partial_gsum[lane + stride];
-      partial_bsum[lane] = partial_bsum[lane] + partial_bsum[lane + stride];
+      partial_target_rsum[lane] = partial_target_rsum[lane] + partial_target_rsum[lane + stride];
+      partial_target_gsum[lane] = partial_target_gsum[lane] + partial_target_gsum[lane + stride];
+      partial_target_bsum[lane] = partial_target_bsum[lane] + partial_target_bsum[lane + stride];
+      partial_canvas_rsum[lane] = partial_canvas_rsum[lane] + partial_canvas_rsum[lane + stride];
+      partial_canvas_gsum[lane] = partial_canvas_gsum[lane] + partial_canvas_gsum[lane + stride];
+      partial_canvas_bsum[lane] = partial_canvas_bsum[lane] + partial_canvas_bsum[lane + stride];
       partial_old_error[lane] = partial_old_error[lane] + partial_old_error[lane + stride];
       partial_body_count[lane] = partial_body_count[lane] + partial_body_count[lane + stride];
       partial_effective_count[lane] = partial_effective_count[lane] + partial_effective_count[lane + stride];
@@ -204,24 +250,33 @@ fn main(
   if (lane == 0u) {
     let total_body = partial_body_count[0];
     let total_effective = partial_effective_count[0];
+    let alpha_count = min(max(params.settings.x, 1u), MAX_ALPHA_VALUES);
     if (
       total_body == 0u ||
       total_effective == 0u ||
       (has_alpha && total_effective * OVERLAP_DENOMINATOR < total_body * OVERLAP_NUMERATOR)
     ) {
-      shared_color = vec4<u32>(0u);
       shared_counts = vec4<u32>(0u);
       shared_old_error = 0.0;
       results[candidate_index] = invalid_result();
     } else {
       let count_f = f32(total_effective);
-      shared_color = vec4<u32>(
-        u32(clamp(partial_rsum[0] / count_f, 0.0, 255.0)),
-        u32(clamp(partial_gsum[0] / count_f, 0.0, 255.0)),
-        u32(clamp(partial_bsum[0] / count_f, 0.0, 255.0)),
-        FIXED_ALPHA,
-      );
-      shared_counts = vec4<u32>(total_effective, total_body, 1u, 0u);
+      for (var ai = 0u; ai < MAX_ALPHA_VALUES; ai = ai + 1u) {
+        if (ai < alpha_count) {
+          let alpha = clamp(alpha_value(ai), 1u, 255u);
+          let alpha_f = f32(alpha) / 255.0;
+          let inv_alpha = 1.0 - alpha_f;
+          shared_colors[ai] = vec4<u32>(
+            u32(clamp((partial_target_rsum[0] - inv_alpha * partial_canvas_rsum[0]) / alpha_f / count_f, 0.0, 255.0)),
+            u32(clamp((partial_target_gsum[0] - inv_alpha * partial_canvas_gsum[0]) / alpha_f / count_f, 0.0, 255.0)),
+            u32(clamp((partial_target_bsum[0] - inv_alpha * partial_canvas_bsum[0]) / alpha_f / count_f, 0.0, 255.0)),
+            alpha,
+          );
+        } else {
+          shared_colors[ai] = vec4<u32>(0u);
+        }
+      }
+      shared_counts = vec4<u32>(total_effective, total_body, alpha_count, 0u);
       shared_old_error = partial_old_error[0];
     }
   }
@@ -229,11 +284,9 @@ fn main(
   if (shared_counts.z == 0u) {
     return;
   }
-  let sr = shared_color.x;
-  let sg = shared_color.y;
-  let sb = shared_color.z;
 
-  var new_error = 0.0;
+  var new_error0 = vec4<f32>(0.0);
+  var new_error1 = vec4<f32>(0.0);
   for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
     let x = shape.bbox.x + (pixel % bbox_width);
     let y = shape.bbox.y + (pixel / bbox_width);
@@ -252,16 +305,35 @@ fn main(
     let cr = unpack_r(current_px);
     let cg = unpack_g(current_px);
     let cb = unpack_b(current_px);
-    let nr = f32(blend_channel(cr, sr));
-    let ng = f32(blend_channel(cg, sg));
-    let nb = f32(blend_channel(cb, sb));
-    new_error = new_error
-      + (tr - nr) * (tr - nr)
-      + (tg - ng) * (tg - ng)
-      + (tb - nb) * (tb - nb);
+
+    if (shared_counts.z > 0u) {
+      new_error0.x = new_error0.x + color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]);
+    }
+    if (shared_counts.z > 1u) {
+      new_error0.y = new_error0.y + color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]);
+    }
+    if (shared_counts.z > 2u) {
+      new_error0.z = new_error0.z + color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]);
+    }
+    if (shared_counts.z > 3u) {
+      new_error0.w = new_error0.w + color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]);
+    }
+    if (shared_counts.z > 4u) {
+      new_error1.x = new_error1.x + color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]);
+    }
+    if (shared_counts.z > 5u) {
+      new_error1.y = new_error1.y + color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]);
+    }
+    if (shared_counts.z > 6u) {
+      new_error1.z = new_error1.z + color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]);
+    }
+    if (shared_counts.z > 7u) {
+      new_error1.w = new_error1.w + color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]);
+    }
   }
 
-  partial_improvement[lane] = new_error;
+  partial_new_error0[lane] = new_error0;
+  partial_new_error1[lane] = new_error1;
   workgroupBarrier();
 
   stride = WORKGROUP_SIZE / 2u;
@@ -270,16 +342,49 @@ fn main(
       break;
     }
     if (lane < stride) {
-      partial_improvement[lane] = partial_improvement[lane] + partial_improvement[lane + stride];
+      partial_new_error0[lane] = partial_new_error0[lane] + partial_new_error0[lane + stride];
+      partial_new_error1[lane] = partial_new_error1[lane] + partial_new_error1[lane + stride];
     }
     workgroupBarrier();
     stride = stride / 2u;
   }
 
   if (lane == 0u) {
+    let improvements0 = vec4<f32>(shared_old_error) - partial_new_error0[0];
+    let improvements1 = vec4<f32>(shared_old_error) - partial_new_error1[0];
+    var best_improvement = improvements0.x;
+    var best_color = shared_colors[0];
+    if (shared_counts.z > 1u && improvements0.y > best_improvement) {
+      best_improvement = improvements0.y;
+      best_color = shared_colors[1];
+    }
+    if (shared_counts.z > 2u && improvements0.z > best_improvement) {
+      best_improvement = improvements0.z;
+      best_color = shared_colors[2];
+    }
+    if (shared_counts.z > 3u && improvements0.w > best_improvement) {
+      best_improvement = improvements0.w;
+      best_color = shared_colors[3];
+    }
+    if (shared_counts.z > 4u && improvements1.x > best_improvement) {
+      best_improvement = improvements1.x;
+      best_color = shared_colors[4];
+    }
+    if (shared_counts.z > 5u && improvements1.y > best_improvement) {
+      best_improvement = improvements1.y;
+      best_color = shared_colors[5];
+    }
+    if (shared_counts.z > 6u && improvements1.z > best_improvement) {
+      best_improvement = improvements1.z;
+      best_color = shared_colors[6];
+    }
+    if (shared_counts.z > 7u && improvements1.w > best_improvement) {
+      best_improvement = improvements1.w;
+      best_color = shared_colors[7];
+    }
     results[candidate_index] = CandidateOutput(
-      vec4<f32>(shared_old_error - partial_improvement[0], 0.0, 0.0, 0.0),
-      shared_color,
+      vec4<f32>(best_improvement, 0.0, 0.0, 0.0),
+      best_color,
       shared_counts,
     );
   }

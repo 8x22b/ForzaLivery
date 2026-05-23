@@ -12,6 +12,7 @@ import struct
 from fd6.inject.fh6_injector import (
     _is_user_ptr,
     _pack_color,
+    _shape_scale,
     patterns_are_populated,
     COUNT_OFF, TABLE_OFF,
     LAYER_POS_OFF, LAYER_SCALE_OFF, LAYER_ROT_OFF,
@@ -99,3 +100,17 @@ def test_pack_color_returns_4_bytes():
     """Every input shape must produce exactly 4 bytes for write to LAYER_COLOR_OFF."""
     for shape in [{}, {"color": []}, {"color": [1, 2]}, {"color": [1, 2, 3]}, {"color": [1, 2, 3, 4]}]:
         assert len(_pack_color(shape)) == 4
+
+
+def test_shape_scale_uses_rectangle_half_dimensions():
+    sx, sy = _shape_scale({"type": "rotated_rectangle", "hw": 12.7, "hh": 1.25}, SCALE_DIVISOR_OTHER)
+
+    assert sx == 12.7 / SCALE_DIVISOR_OTHER
+    assert sy == 1.25 / SCALE_DIVISOR_OTHER
+
+
+def test_shape_scale_keeps_legacy_ellipse_radius_mapping():
+    sx, sy = _shape_scale({"type": "rotated_ellipse", "rx": 8.0, "ry": 3.0}, SCALE_DIVISOR_ELLIPSE)
+
+    assert sx == 8.0 / SCALE_DIVISOR_ELLIPSE
+    assert sy == 3.0 / SCALE_DIVISOR_ELLIPSE

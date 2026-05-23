@@ -9,6 +9,7 @@ use crate::engine::FastCoreEngine;
 use crate::engine_math::{
     best_scored_candidate, compare_scored_candidates, select_shape_kinds,
 };
+use crate::search_options::SearchOptions;
 use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeRecord};
 
 impl FastCoreEngine {
@@ -19,6 +20,7 @@ impl FastCoreEngine {
         random_samples: usize,
         mutated_samples: usize,
         seed: u64,
+        options: &SearchOptions,
     ) -> PyResult<Option<PyObject>> {
         let kinds = select_shape_kinds(&shape_types);
         let initial_budget = random_samples.max(1);
@@ -27,17 +29,18 @@ impl FastCoreEngine {
         let mut population = Vec::with_capacity(initial_budget);
         for _ in 0..initial_budget {
             let kind = *kinds.choose(&mut rng).unwrap();
-            let focus = self.sample_focus_point(&mut rng);
-            population.push(ShapeRecord::random(
+            let focus = self.sample_focus_point(&mut rng, options.global_focus_chance());
+            population.push(ShapeRecord::random_scaled(
                 kind,
                 &mut rng,
                 self.width,
                 self.height,
                 focus,
+                options.random_size_scale(),
             ));
         }
 
-        let mut evaluated = self.evaluate_population_scores(population);
+        let mut evaluated = self.evaluate_population_scores(population, options);
         let mut best = best_scored_candidate(&evaluated);
         let mut remaining = mutated_samples.max(1);
         while remaining > 0 && !evaluated.is_empty() {
@@ -55,9 +58,14 @@ impl FastCoreEngine {
                 let parent = survivors
                     .choose(&mut rng)
                     .ok_or_else(|| PyRuntimeError::new_err("survivor pool unexpectedly empty"))?;
-                next_population.push(parent.mutate(&mut rng, self.width, self.height));
+                next_population.push(parent.mutate_scaled(
+                    &mut rng,
+                    self.width,
+                    self.height,
+                    options.mutation_scale(),
+                ));
             }
-            evaluated = self.evaluate_population_scores(next_population);
+            evaluated = self.evaluate_population_scores(next_population, options);
             if let Some(candidate) = best_scored_candidate(&evaluated) {
                 if best
                     .as_ref()
@@ -75,6 +83,7 @@ impl FastCoreEngine {
         if best_scored.improvement <= 0.0 {
             return Ok(None);
         }
+        let best_scored = self.refine_candidate(best_scored, &mut rng, options);
         let Some(candidate) = self.materialize_candidate(&best_scored) else {
             return Ok(None);
         };
@@ -94,10 +103,19 @@ impl FastCoreEngine {
 }
 
 impl FastCoreEngine {
-    fn evaluate_population_scores(&mut self, shapes: Vec<ShapeRecord>) -> Vec<ScoredCandidate> {
+    fn evaluate_population_scores(
+        &mut self,
+        shapes: Vec<ShapeRecord>,
+        options: &SearchOptions,
+    ) -> Vec<ScoredCandidate> {
         let gpu_attempt = match &mut self.search_backend {
             crate::gpu::SearchBackend::GpuPrototype(scorer) => {
-                Some(scorer.evaluate(&shapes, &self.canvas_packed, self.canvas_revision))
+                Some(scorer.evaluate(
+                    &shapes,
+                    &self.canvas_packed,
+                    self.canvas_revision,
+                    &options.alpha_values,
+                ))
             }
             crate::gpu::SearchBackend::Cpu => None,
         };
@@ -109,14 +127,21 @@ impl FastCoreEngine {
                 }
             }
         }
-        self.evaluate_population_cpu(shapes)
+        self.evaluate_population_cpu(shapes, options)
     }
 
-    fn evaluate_population_cpu(&self, shapes: Vec<ShapeRecord>) -> Vec<ScoredCandidate> {
+    fn evaluate_population_cpu(
+        &self,
+        shapes: Vec<ShapeRecord>,
+        options: &SearchOptions,
+    ) -> Vec<ScoredCandidate> {
         self.thread_pool.install(|| {
             shapes
                 .into_par_iter()
-                .filter_map(|shape| self.evaluate_record(shape).map(ScoredCandidate::from))
+                .filter_map(|shape| {
+                    self.evaluate_record_for_search(shape, options)
+                        .map(ScoredCandidate::from)
+                })
                 .collect()
         })
     }
@@ -125,8 +150,42 @@ impl FastCoreEngine {
         self.evaluate_record_with_color(candidate.shape.clone(), candidate.color)
     }
 
-    fn sample_focus_point(&self, rng: &mut SmallRng) -> (f64, f64) {
-        if rng.gen_bool(0.2) {
+    fn refine_candidate(
+        &mut self,
+        initial: ScoredCandidate,
+        rng: &mut SmallRng,
+        options: &SearchOptions,
+    ) -> ScoredCandidate {
+        if options.local_refine_samples == 0 {
+            return initial;
+        }
+        let mut best = initial;
+        let rounds = options.local_refine_samples.min(3).max(1);
+        let per_round = (options.local_refine_samples + rounds - 1) / rounds;
+        for _ in 0..rounds {
+            let mut population = Vec::with_capacity(per_round);
+            population.push(best.shape.clone());
+            for _ in 1..per_round {
+                population.push(best.shape.mutate_scaled(
+                    rng,
+                    self.width,
+                    self.height,
+                    options.local_mutation_scale(),
+                ));
+            }
+            if let Some(candidate) =
+                best_scored_candidate(&self.evaluate_population_scores(population, options))
+            {
+                if candidate.improvement > best.improvement {
+                    best = candidate;
+                }
+            }
+        }
+        best
+    }
+
+    fn sample_focus_point(&self, rng: &mut SmallRng, global_chance: f64) -> (f64, f64) {
+        if rng.gen_bool(global_chance.clamp(0.0, 1.0)) {
             return self.sample_global_point(rng);
         }
         let total: f64 = self

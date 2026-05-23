@@ -95,11 +95,16 @@ class Engine:
         self._refresh_canvas()
 
     def _step(self, types: list[str]) -> dict | None:
+        progress = len(self.shapes) / max(1, self.profile.stop_at - 1)
         record = self._core.step(
             types,
             max(1, int(self.profile.random_samples)),
             max(1, int(self.profile.mutated_samples)),
             self.rng.randint(0, 2**31 - 1),
+            max(0, int(self.profile.local_refine_samples)),
+            float(progress),
+            bool(self.profile.detail_phases),
+            [int(value) for value in self.profile.alpha_values],
         )
         if record is None:
             return None

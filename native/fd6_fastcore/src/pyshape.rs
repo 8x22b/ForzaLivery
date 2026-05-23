@@ -50,6 +50,13 @@ impl ShapeRecord {
                 x3: extract_f64(shape, "x3")?,
                 y3: extract_f64(shape, "y3")?,
             }),
+            Some(ShapeKind::Line) => Ok(Self::Line {
+                x: extract_f64(shape, "x")?,
+                y: extract_f64(shape, "y")?,
+                half_len: extract_f64(shape, "half_len")?,
+                half_thickness: extract_f64(shape, "half_thickness")?,
+                angle: extract_f64(shape, "angle")?,
+            }),
             None => Err(PyValueError::new_err(format!(
                 "unsupported shape type: {type_name}"
             ))),
@@ -77,7 +84,7 @@ impl ShapeRecord {
         pixel_count: Option<usize>,
     ) -> PyResult<PyObject> {
         let dict = PyDict::new_bound(py);
-        dict.set_item("type", self.kind().as_name())?;
+        dict.set_item("type", self.output_type_name())?;
         match self {
             Self::Circle { x, y, r } => {
                 dict.set_item("x", round3(*x))?;
@@ -137,6 +144,19 @@ impl ShapeRecord {
                 dict.set_item("x3", round3(*x3))?;
                 dict.set_item("y3", round3(*y3))?;
             }
+            Self::Line {
+                x,
+                y,
+                half_len,
+                half_thickness,
+                angle,
+            } => {
+                dict.set_item("x", round3(*x))?;
+                dict.set_item("y", round3(*y))?;
+                dict.set_item("hw", round3(*half_len))?;
+                dict.set_item("hh", round3(*half_thickness))?;
+                dict.set_item("angle", round3(*angle))?;
+            }
         }
         dict.set_item("color", color.to_vec())?;
         if let Some(value) = improvement {
@@ -152,6 +172,13 @@ impl ShapeRecord {
             dict.set_item("pixel_count", value)?;
         }
         Ok(dict.into_py(py))
+    }
+
+    fn output_type_name(&self) -> &'static str {
+        match self {
+            Self::Line { .. } => ShapeKind::RotatedRectangle.as_name(),
+            _ => self.kind().as_name(),
+        }
     }
 }
 

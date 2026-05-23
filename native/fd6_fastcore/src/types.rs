@@ -10,6 +10,7 @@ pub enum ShapeKind {
     Rectangle,
     RotatedRectangle,
     Triangle,
+    Line,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +69,13 @@ pub enum ShapeRecord {
         x3: f64,
         y3: f64,
     },
+    Line {
+        x: f64,
+        y: f64,
+        half_len: f64,
+        half_thickness: f64,
+        angle: f64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +104,7 @@ impl ShapeKind {
             "rectangle" => Some(Self::Rectangle),
             "rotated_rectangle" => Some(Self::RotatedRectangle),
             "triangle" => Some(Self::Triangle),
+            "line" => Some(Self::Line),
             _ => None,
         }
     }
@@ -108,6 +117,7 @@ impl ShapeKind {
             Self::Rectangle => "rectangle",
             Self::RotatedRectangle => "rotated_rectangle",
             Self::Triangle => "triangle",
+            Self::Line => "line",
         }
     }
 }
@@ -146,6 +156,7 @@ impl ShapeRecord {
             Self::Rectangle { .. } => ShapeKind::Rectangle,
             Self::RotatedRectangle { .. } => ShapeKind::RotatedRectangle,
             Self::Triangle { .. } => ShapeKind::Triangle,
+            Self::Line { .. } => ShapeKind::Line,
         }
     }
 
@@ -197,6 +208,23 @@ impl ShapeRecord {
                 width,
                 height,
             ),
+            Self::Line {
+                x,
+                y,
+                half_len,
+                half_thickness,
+                ..
+            } => {
+                let radius = (half_len * half_len + half_thickness * half_thickness).sqrt();
+                clip_bbox(
+                    x - radius,
+                    y - radius,
+                    x + radius + 1.0,
+                    y + radius + 1.0,
+                    width,
+                    height,
+                )
+            }
         }
     }
 
@@ -207,10 +235,22 @@ impl ShapeRecord {
         height: usize,
         focus: (f64, f64),
     ) -> Self {
+        Self::random_scaled(kind, rng, width, height, focus, 1.0)
+    }
+
+    pub fn random_scaled(
+        kind: ShapeKind,
+        rng: &mut SmallRng,
+        width: usize,
+        height: usize,
+        focus: (f64, f64),
+        size_scale: f64,
+    ) -> Self {
         let (fx, fy) = focus;
-        let max_w = (width as f64 / 8.0).max(2.0);
-        let max_h = (height as f64 / 8.0).max(2.0);
-        let spread = (width.min(height) as f64 / 8.0).max(4.0);
+        let scale = size_scale.clamp(0.12, 1.0);
+        let max_w = (width as f64 / 8.0 * scale).max(2.0);
+        let max_h = (height as f64 / 8.0 * scale).max(2.0);
+        let spread = (width.min(height) as f64 / 8.0 * scale).max(4.0);
         match kind {
             ShapeKind::Circle => Self::Circle {
                 x: fx,
@@ -251,44 +291,72 @@ impl ShapeRecord {
                 x3: clamp_f64(fx + gaussian(rng, spread), 0.0, width as f64 - 1.0),
                 y3: clamp_f64(fy + gaussian(rng, spread), 0.0, height as f64 - 1.0),
             },
+            ShapeKind::Line => {
+                let max_len = (width.min(height) as f64 / 5.0 * scale).max(4.0);
+                let max_thickness = (3.0 * scale).max(0.75);
+                Self::Line {
+                    x: fx,
+                    y: fy,
+                    half_len: rng.gen_range(2.0..=max_len),
+                    half_thickness: rng.gen_range(0.35..=max_thickness),
+                    angle: rng.gen_range(0.0..180.0),
+                }
+            }
         }
     }
 
     pub fn mutate(&self, rng: &mut SmallRng, width: usize, height: usize) -> Self {
+        self.mutate_scaled(rng, width, height, 1.0)
+    }
+
+    pub fn mutate_scaled(
+        &self,
+        rng: &mut SmallRng,
+        width: usize,
+        height: usize,
+        mutation_scale: f64,
+    ) -> Self {
+        let scale = mutation_scale.clamp(0.1, 1.0);
+        let move_sigma = 16.0 * scale;
+        let fine_move_sigma = 8.0 * scale;
+        let size_sigma = 16.0 * scale;
+        let fine_size_sigma = 8.0 * scale;
+        let angle_sigma = 25.0 * scale;
+        let fine_angle_sigma = 15.0 * scale;
         match self {
             Self::Circle { x, y, r } => {
                 if rng.gen_bool(0.5) {
                     Self::Circle {
-                        x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                        y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                        x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                        y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                         r: *r,
                     }
                 } else {
                     Self::Circle {
                         x: *x,
                         y: *y,
-                        r: clamp_f64(r + gaussian(rng, 16.0), 1.0, width.max(height) as f64),
+                        r: clamp_f64(r + gaussian(rng, size_sigma), 1.0, width.max(height) as f64),
                     }
                 }
             }
             Self::Ellipse { x, y, rx, ry } => match rng.gen_range(0..3) {
                 0 => Self::Ellipse {
-                    x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                    y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                     rx: *rx,
                     ry: *ry,
                 },
                 1 => Self::Ellipse {
                     x: *x,
                     y: *y,
-                    rx: clamp_f64(rx + gaussian(rng, 16.0), 1.0, width as f64),
-                    ry: clamp_f64(ry + gaussian(rng, 16.0), 1.0, height as f64),
+                    rx: clamp_f64(rx + gaussian(rng, size_sigma), 1.0, width as f64),
+                    ry: clamp_f64(ry + gaussian(rng, size_sigma), 1.0, height as f64),
                 },
                 _ => Self::Ellipse {
-                    x: clamp_f64(x + gaussian(rng, 8.0), 0.0, width as f64 - 1.0),
-                    y: clamp_f64(y + gaussian(rng, 8.0), 0.0, height as f64 - 1.0),
-                    rx: clamp_f64(rx + gaussian(rng, 8.0), 1.0, width as f64),
-                    ry: clamp_f64(ry + gaussian(rng, 8.0), 1.0, height as f64),
+                    x: clamp_f64(x + gaussian(rng, fine_move_sigma), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, fine_move_sigma), 0.0, height as f64 - 1.0),
+                    rx: clamp_f64(rx + gaussian(rng, fine_size_sigma), 1.0, width as f64),
+                    ry: clamp_f64(ry + gaussian(rng, fine_size_sigma), 1.0, height as f64),
                 },
             },
             Self::RotatedEllipse {
@@ -299,8 +367,8 @@ impl ShapeRecord {
                 angle,
             } => match rng.gen_range(0..4) {
                 0 => Self::RotatedEllipse {
-                    x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                    y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                     rx: *rx,
                     ry: *ry,
                     angle: *angle,
@@ -308,8 +376,8 @@ impl ShapeRecord {
                 1 => Self::RotatedEllipse {
                     x: *x,
                     y: *y,
-                    rx: clamp_f64(rx + gaussian(rng, 16.0), 1.0, width as f64),
-                    ry: clamp_f64(ry + gaussian(rng, 16.0), 1.0, height as f64),
+                    rx: clamp_f64(rx + gaussian(rng, size_sigma), 1.0, width as f64),
+                    ry: clamp_f64(ry + gaussian(rng, size_sigma), 1.0, height as f64),
                     angle: *angle,
                 },
                 2 => Self::RotatedEllipse {
@@ -317,21 +385,21 @@ impl ShapeRecord {
                     y: *y,
                     rx: *rx,
                     ry: *ry,
-                    angle: (angle + gaussian(rng, 25.0)).rem_euclid(180.0),
+                    angle: (angle + gaussian(rng, angle_sigma)).rem_euclid(180.0),
                 },
                 _ => Self::RotatedEllipse {
-                    x: clamp_f64(x + gaussian(rng, 8.0), 0.0, width as f64 - 1.0),
-                    y: clamp_f64(y + gaussian(rng, 8.0), 0.0, height as f64 - 1.0),
+                    x: clamp_f64(x + gaussian(rng, fine_move_sigma), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, fine_move_sigma), 0.0, height as f64 - 1.0),
                     rx: *rx,
                     ry: *ry,
-                    angle: (angle + gaussian(rng, 15.0)).rem_euclid(180.0),
+                    angle: (angle + gaussian(rng, fine_angle_sigma)).rem_euclid(180.0),
                 },
             },
             Self::Rectangle { x, y, hw, hh } => {
                 if rng.gen_bool(0.5) {
                     Self::Rectangle {
-                        x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                        y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                        x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                        y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                         hw: *hw,
                         hh: *hh,
                     }
@@ -339,8 +407,8 @@ impl ShapeRecord {
                     Self::Rectangle {
                         x: *x,
                         y: *y,
-                        hw: clamp_f64(hw + gaussian(rng, 16.0), 1.0, width as f64),
-                        hh: clamp_f64(hh + gaussian(rng, 16.0), 1.0, height as f64),
+                        hw: clamp_f64(hw + gaussian(rng, size_sigma), 1.0, width as f64),
+                        hh: clamp_f64(hh + gaussian(rng, size_sigma), 1.0, height as f64),
                     }
                 }
             }
@@ -352,8 +420,8 @@ impl ShapeRecord {
                 angle,
             } => match rng.gen_range(0..3) {
                 0 => Self::RotatedRectangle {
-                    x: clamp_f64(x + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                    y: clamp_f64(y + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                     hw: *hw,
                     hh: *hh,
                     angle: *angle,
@@ -361,8 +429,8 @@ impl ShapeRecord {
                 1 => Self::RotatedRectangle {
                     x: *x,
                     y: *y,
-                    hw: clamp_f64(hw + gaussian(rng, 16.0), 1.0, width as f64),
-                    hh: clamp_f64(hh + gaussian(rng, 16.0), 1.0, height as f64),
+                    hw: clamp_f64(hw + gaussian(rng, size_sigma), 1.0, width as f64),
+                    hh: clamp_f64(hh + gaussian(rng, size_sigma), 1.0, height as f64),
                     angle: *angle,
                 },
                 _ => Self::RotatedRectangle {
@@ -370,7 +438,7 @@ impl ShapeRecord {
                     y: *y,
                     hw: *hw,
                     hh: *hh,
-                    angle: (angle + gaussian(rng, 25.0)).rem_euclid(180.0),
+                    angle: (angle + gaussian(rng, angle_sigma)).rem_euclid(180.0),
                 },
             },
             Self::Triangle {
@@ -382,8 +450,8 @@ impl ShapeRecord {
                 y3,
             } => match rng.gen_range(0..3) {
                 0 => Self::Triangle {
-                    x1: clamp_f64(x1 + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                    y1: clamp_f64(y1 + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x1: clamp_f64(x1 + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y1: clamp_f64(y1 + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                     x2: *x2,
                     y2: *y2,
                     x3: *x3,
@@ -392,8 +460,8 @@ impl ShapeRecord {
                 1 => Self::Triangle {
                     x1: *x1,
                     y1: *y1,
-                    x2: clamp_f64(x2 + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                    y2: clamp_f64(y2 + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x2: clamp_f64(x2 + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y2: clamp_f64(y2 + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
                     x3: *x3,
                     y3: *y3,
                 },
@@ -402,8 +470,52 @@ impl ShapeRecord {
                     y1: *y1,
                     x2: *x2,
                     y2: *y2,
-                    x3: clamp_f64(x3 + gaussian(rng, 16.0), 0.0, width as f64 - 1.0),
-                    y3: clamp_f64(y3 + gaussian(rng, 16.0), 0.0, height as f64 - 1.0),
+                    x3: clamp_f64(x3 + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y3: clamp_f64(y3 + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
+                },
+            },
+            Self::Line {
+                x,
+                y,
+                half_len,
+                half_thickness,
+                angle,
+            } => match rng.gen_range(0..4) {
+                0 => Self::Line {
+                    x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                    y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
+                    half_len: *half_len,
+                    half_thickness: *half_thickness,
+                    angle: *angle,
+                },
+                1 => Self::Line {
+                    x: *x,
+                    y: *y,
+                    half_len: clamp_f64(
+                        half_len + gaussian(rng, size_sigma),
+                        1.0,
+                        width.max(height) as f64,
+                    ),
+                    half_thickness: *half_thickness,
+                    angle: *angle,
+                },
+                2 => Self::Line {
+                    x: *x,
+                    y: *y,
+                    half_len: *half_len,
+                    half_thickness: clamp_f64(
+                        half_thickness + gaussian(rng, fine_size_sigma * 0.25),
+                        0.25,
+                        8.0,
+                    ),
+                    angle: *angle,
+                },
+                _ => Self::Line {
+                    x: *x,
+                    y: *y,
+                    half_len: *half_len,
+                    half_thickness: *half_thickness,
+                    angle: (angle + gaussian(rng, angle_sigma)).rem_euclid(180.0),
                 },
             },
         }

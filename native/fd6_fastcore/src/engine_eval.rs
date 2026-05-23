@@ -3,11 +3,20 @@ use crate::engine_math::{
     blend_channel, channel_sq, clamp_byte, pack_rgb, pixel_index, pixel_sq_error, span_pixel_count,
 };
 use crate::geometry::rasterize_shape;
+use crate::search_options::SearchOptions;
 use crate::types::{EvaluatedCandidate, ShapeRecord, Span};
 
 impl FastCoreEngine {
     pub(crate) fn evaluate_record(&self, shape: ShapeRecord) -> Option<EvaluatedCandidate> {
-        self.evaluate_record_inner(shape, None)
+        self.evaluate_record_inner(shape, None, &SearchOptions::default_scoring().alpha_values)
+    }
+
+    pub(crate) fn evaluate_record_for_search(
+        &self,
+        shape: ShapeRecord,
+        options: &SearchOptions,
+    ) -> Option<EvaluatedCandidate> {
+        self.evaluate_record_inner(shape, None, &options.alpha_values)
     }
 
     pub(crate) fn evaluate_record_with_color(
@@ -15,13 +24,14 @@ impl FastCoreEngine {
         shape: ShapeRecord,
         color: [u8; 4],
     ) -> Option<EvaluatedCandidate> {
-        self.evaluate_record_inner(shape, Some(color))
+        self.evaluate_record_inner(shape, Some(color), &SearchOptions::default_scoring().alpha_values)
     }
 
     fn evaluate_record_inner(
         &self,
         shape: ShapeRecord,
         forced_color: Option<[u8; 4]>,
+        alpha_values: &[u8],
     ) -> Option<EvaluatedCandidate> {
         let (spans, bbox) = rasterize_shape(&shape, self.width, self.height);
         if spans.is_empty() {
@@ -40,8 +50,10 @@ impl FastCoreEngine {
         {
             return None;
         }
-        let color = forced_color.unwrap_or_else(|| self.compute_optimal_color(&spans, 128));
-        let improvement = self.improvement_for_color(&spans, color);
+        let (color, improvement) = match forced_color {
+            Some(color) => (color, self.improvement_for_color(&spans, color)),
+            None => self.best_color_for_spans(&spans, alpha_values),
+        };
         Some(EvaluatedCandidate {
             shape,
             color,
@@ -50,6 +62,26 @@ impl FastCoreEngine {
             bbox,
             effective_pixels,
         })
+    }
+
+    fn best_color_for_spans(&self, spans: &[Span], alpha_values: &[u8]) -> ([u8; 4], f64) {
+        let mut best_color = [0, 0, 0, 128];
+        let mut best_improvement = f64::NEG_INFINITY;
+        for alpha in alpha_values.iter().copied().filter(|value| *value > 0) {
+            let color = self.compute_optimal_color(spans, alpha);
+            let improvement = self.improvement_for_color(spans, color);
+            if improvement > best_improvement {
+                best_color = color;
+                best_improvement = improvement;
+            }
+        }
+        if best_improvement.is_finite() {
+            (best_color, best_improvement)
+        } else {
+            let color = self.compute_optimal_color(spans, 128);
+            let improvement = self.improvement_for_color(spans, color);
+            (color, improvement)
+        }
     }
 
     fn compute_optimal_color(&self, spans: &[Span], alpha: u8) -> [u8; 4] {

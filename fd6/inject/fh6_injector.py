@@ -553,6 +553,24 @@ def _pack_color(shape_dict: dict) -> bytes:
     return bytes([r, g, b, 255])  # alpha must be 0 or 255; default to 255
 
 
+def _shape_scale(shape_dict: dict, scale_div: float) -> tuple[float, float]:
+    """Return FD6 half-dimensions packed into Forza scale units."""
+    if "rx" in shape_dict:
+        return (
+            float(shape_dict["rx"]) / scale_div,
+            float(shape_dict.get("ry", shape_dict["rx"])) / scale_div,
+        )
+    if "r" in shape_dict:
+        scale = float(shape_dict["r"]) / scale_div
+        return scale, scale
+    if "hw" in shape_dict:
+        return (
+            float(shape_dict["hw"]) / scale_div,
+            float(shape_dict.get("hh", shape_dict["hw"])) / scale_div,
+        )
+    return 1.0, 1.0
+
+
 class FH6Injector(Injector):
     """Forza injector — LiveryGroup + layer_table strategy.
 
@@ -842,14 +860,8 @@ class FH6Injector(Injector):
                 self._proc.write(lptr + LAYER_POS_OFF, struct.pack('<2f', x, -y))
                 bytes_total += 8
 
-                # Scale: w/divisor, h/divisor  (rx/ry for ellipse, r for circle)
-                if "rx" in sd:
-                    sx = float(sd["rx"]) / scale_div
-                    sy = float(sd.get("ry", sd["rx"])) / scale_div
-                elif "r" in sd:
-                    sx = sy = float(sd["r"]) / scale_div
-                else:
-                    sx = sy = 1.0
+                # Scale: half-width/half-height divided by the game-specific divisor.
+                sx, sy = _shape_scale(sd, scale_div)
                 self._proc.write(lptr + LAYER_SCALE_OFF, struct.pack('<2f', sx, sy))
                 bytes_total += 8
 

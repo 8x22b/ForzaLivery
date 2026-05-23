@@ -177,6 +177,16 @@ impl FastCoreEngine {
         )
     }
 
+    #[pyo3(signature = (
+        shape_types,
+        random_samples,
+        mutated_samples,
+        seed,
+        local_refine_samples=0,
+        detail_progress=0.0,
+        detail_phases=false,
+        alpha_values=None
+    ))]
     fn step(
         &mut self,
         py: Python<'_>,
@@ -184,7 +194,17 @@ impl FastCoreEngine {
         random_samples: usize,
         mutated_samples: usize,
         seed: u64,
+        local_refine_samples: usize,
+        detail_progress: f64,
+        detail_phases: bool,
+        alpha_values: Option<Vec<u8>>,
     ) -> PyResult<Option<PyObject>> {
-        self.step_impl(py, shape_types, random_samples, mutated_samples, seed)
+        let options = crate::search_options::SearchOptions::new(
+            alpha_values,
+            local_refine_samples,
+            detail_progress,
+            detail_phases,
+        );
+        self.step_impl(py, shape_types, random_samples, mutated_samples, seed, &options)
     }
 }

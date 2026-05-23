@@ -13,6 +13,9 @@ class Profile:
     max_preview_size: int = 500
     max_resolution: int = 1200
     max_threads: int = 0  # 0 = auto (os.cpu_count())
+    alpha_values: list[int] = field(default_factory=lambda: [128])
+    detail_phases: bool = False
+    local_refine_samples: int = 0
     mutated_samples: int = 200
     posterize_levels: int = 256
     preview_every: int = 1
@@ -31,6 +34,9 @@ class Profile:
             "maxPreviewSize": str(self.max_preview_size),
             "maxResolution": str(self.max_resolution),
             "maxThreads": str(self.max_threads),
+            "alphaValues": ",".join(str(s) for s in self.alpha_values),
+            "detailPhases": str(self.detail_phases).lower(),
+            "localRefineSamples": str(self.local_refine_samples),
             "mutatedSamples": str(self.mutated_samples),
             "posterizeLevels": str(self.posterize_levels),
             "previewEvery": str(self.preview_every),
@@ -49,6 +55,13 @@ class Profile:
 
 def _parse_int_list(s: str) -> list[int]:
     return [int(x.strip()) for x in s.split(",") if x.strip()]
+
+
+def _parse_alpha_values(s: str) -> list[int]:
+    values = _parse_int_list(s)
+    if any(value <= 0 or value > 255 for value in values):
+        raise ValueError("alphaValues must contain integers from 1 to 255")
+    return values or [128]
 
 
 def _parse_str_list(s: str) -> list[str]:
@@ -83,6 +96,7 @@ def load_profile(name: str, text: str) -> Profile:
     p = Profile(name=name)
     getstr = lambda k, d: section.get(k, str(d))
     getint = lambda k, d: int(section.get(k, str(d)))
+    getbool = lambda k, d: section.getboolean(k, fallback=d)
 
     p.description = getstr("description", p.description)
     if "computeBackend" in section:
@@ -90,6 +104,10 @@ def load_profile(name: str, text: str) -> Profile:
     p.max_preview_size = getint("maxPreviewSize", p.max_preview_size)
     p.max_resolution = getint("maxResolution", p.max_resolution)
     p.max_threads = getint("maxThreads", p.max_threads)
+    if "alphaValues" in section:
+        p.alpha_values = _parse_alpha_values(section["alphaValues"])
+    p.detail_phases = getbool("detailPhases", p.detail_phases)
+    p.local_refine_samples = getint("localRefineSamples", p.local_refine_samples)
     p.mutated_samples = getint("mutatedSamples", p.mutated_samples)
     p.posterize_levels = getint("posterizeLevels", p.posterize_levels)
     p.preview_every = getint("previewEvery", p.preview_every)
