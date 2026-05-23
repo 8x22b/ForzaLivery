@@ -51,8 +51,9 @@ def test_bundled_1500_quality_presets_load() -> None:
         "ellipse",
         "circle",
     ]
-    assert presets["1500_anime_quality"].random_samples >= 5000
-    assert presets["1500_anime_quality"].mutated_samples >= 1000
+    assert presets["1500_anime_quality"].random_samples >= 10000
+    assert presets["1500_anime_quality"].mutated_samples >= 2500
+    assert presets["1500_anime_quality"].preview_every >= 10
     assert {"rotated_ellipse", "ellipse", "rotated_rectangle", "triangle"}.issubset(
         presets["1500_anime_quality"].shape_types
     )

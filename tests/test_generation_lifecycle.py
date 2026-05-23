@@ -89,6 +89,22 @@ def test_start_requeues_last_source_when_queue_is_empty() -> None:
     assert queue.requeued == [source]
 
 
+def test_auto_start_does_not_requeue_last_source_when_queue_is_empty() -> None:
+    queue = _FakeQueue()
+    status = _FakeStatusBar()
+    window = SimpleNamespace(
+        _worker=None,
+        queue=queue,
+        _last_source_path=Path("same-image.png"),
+        statusBar=lambda: status,
+    )
+
+    MainWindow._start_next(window, manual=False)
+
+    assert queue.requeued == []
+    assert status.messages == ["Nothing queued."]
+
+
 def test_stopped_generation_does_not_start_next_item() -> None:
     starts: list[bool] = []
     current = Path("current.png")

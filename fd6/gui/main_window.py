@@ -406,10 +406,10 @@ class MainWindow(QMainWindow):
             return None
         return self.queue.pop_next_queued()
 
-    def _start_next(self) -> None:
+    def _start_next(self, manual: bool = True) -> None:
         if self._worker is not None:
             return  # already running
-        next_path = self._take_next_generation_path()
+        next_path = self._take_next_generation_path() if manual else self.queue.pop_next_queued()
         if next_path is None:
             self.statusBar().showMessage("Nothing queued.")
             return
@@ -463,7 +463,7 @@ class MainWindow(QMainWindow):
         if was_stopped:
             return
         # Auto-start next
-        self._start_next()
+        self._start_next(manual=False)
 
     def _on_error(self, msg: str) -> None:
         if self._current_path:
