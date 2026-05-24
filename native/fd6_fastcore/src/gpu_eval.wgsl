@@ -119,7 +119,14 @@ fn residual_detail_multiplier(x: u32, y: u32, target_px: u32, has_alpha: bool, o
   if (params.scoring.z <= 0.0) {
     return 1.0;
   }
-  return 1.0 + params.scoring.z * target_detail_weight(x, y, target_px, has_alpha) * detail_residual_factor(old_error);
+  return residual_detail_multiplier_for_weight(target_detail_weight(x, y, target_px, has_alpha), old_error);
+}
+
+fn residual_detail_multiplier_for_weight(detail_weight: f32, old_error: f32) -> f32 {
+  if (params.scoring.z <= 0.0) {
+    return 1.0;
+  }
+  return 1.0 + params.scoring.z * max(detail_weight, 0.0) * detail_residual_factor(old_error);
 }
 
 fn alpha_value(index: u32) -> u32 {
@@ -146,12 +153,13 @@ fn color_error(tr: f32, tg: f32, tb: f32, cr: u32, cg: u32, cb: u32, color: vec4
   return (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
 }
 
-fn weighted_delta(old_error: f32, new_error: f32) -> f32 {
+fn weighted_delta(old_error: f32, new_error: f32, detail_weight: f32) -> f32 {
   let delta = old_error - new_error;
   if (delta < 0.0) {
     let threshold = max(params.scoring.y, 1.0);
     let protection = clamp(1.0 - old_error / threshold, 0.0, 1.0);
-    let penalty = 1.0 + (params.scoring.x - 1.0) * protection;
+    let edge_protection = clamp(detail_weight, 0.0, 1.0);
+    let penalty = 1.0 + (params.scoring.x - 1.0) * protection * (1.0 + edge_protection);
     return delta * penalty;
   }
   return delta;
@@ -279,7 +287,8 @@ fn main(
     let cb = f32(unpack_b(current_px));
     let old_px_error = (tr - cr) * (tr - cr) + (tg - cg) * (tg - cg) + (tb - cb) * (tb - cb);
     old_error = old_error + old_px_error;
-    let detail_multiplier = residual_detail_multiplier(x, y, target_px, has_alpha, old_px_error);
+    let detail_weight = target_detail_weight(x, y, target_px, has_alpha);
+    let detail_multiplier = residual_detail_multiplier_for_weight(detail_weight, old_px_error);
     target_rsum = target_rsum + tr * detail_multiplier;
     target_gsum = target_gsum + tg * detail_multiplier;
     target_bsum = target_bsum + tb * detail_multiplier;
@@ -385,31 +394,32 @@ fn main(
     let cgf = f32(cg);
     let cbf = f32(cb);
     let old_px_error = (tr - crf) * (tr - crf) + (tg - cgf) * (tg - cgf) + (tb - cbf) * (tb - cbf);
-    let detail_multiplier = residual_detail_multiplier(x, y, target_px, has_alpha, old_px_error);
+    let detail_weight = target_detail_weight(x, y, target_px, has_alpha);
+    let detail_multiplier = residual_detail_multiplier_for_weight(detail_weight, old_px_error);
 
     if (shared_counts.z > 0u) {
-      improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]));
+      improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]), detail_weight);
     }
     if (shared_counts.z > 1u) {
-      improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]));
+      improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]), detail_weight);
     }
     if (shared_counts.z > 2u) {
-      improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]));
+      improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]), detail_weight);
     }
     if (shared_counts.z > 3u) {
-      improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]));
+      improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]), detail_weight);
     }
     if (shared_counts.z > 4u) {
-      improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]));
+      improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]), detail_weight);
     }
     if (shared_counts.z > 5u) {
-      improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]));
+      improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]), detail_weight);
     }
     if (shared_counts.z > 6u) {
-      improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]));
+      improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]), detail_weight);
     }
     if (shared_counts.z > 7u) {
-      improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]));
+      improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]), detail_weight);
     }
   }
 

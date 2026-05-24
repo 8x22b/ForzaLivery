@@ -91,17 +91,83 @@ pub(crate) fn compute_tile_detail_weights(
     tile_weights
 }
 
+pub(crate) fn detail_line_angle_degrees(
+    width: usize,
+    height: usize,
+    target: &[u8],
+    alpha_mask: Option<&[u8]>,
+    x: f64,
+    y: f64,
+) -> Option<f64> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let x = x.round().clamp(0.0, width.saturating_sub(1) as f64) as usize;
+    let y = y.round().clamp(0.0, height.saturating_sub(1) as f64) as usize;
+    let index = y * width + x;
+    if !pixel_is_effective(alpha_mask, index) {
+        return None;
+    }
+    let center_rgb = rgb_at(width, target, alpha_mask, x, y, None);
+    let left_rgb = rgb_at(
+        width,
+        target,
+        alpha_mask,
+        x.saturating_sub(1),
+        y,
+        Some(center_rgb),
+    );
+    let right_rgb = rgb_at(
+        width,
+        target,
+        alpha_mask,
+        (x + 1).min(width - 1),
+        y,
+        Some(center_rgb),
+    );
+    let up_rgb = rgb_at(
+        width,
+        target,
+        alpha_mask,
+        x,
+        y.saturating_sub(1),
+        Some(center_rgb),
+    );
+    let down_rgb = rgb_at(
+        width,
+        target,
+        alpha_mask,
+        x,
+        (y + 1).min(height - 1),
+        Some(center_rgb),
+    );
+    let gx = luma(right_rgb) - luma(left_rgb);
+    let gy = luma(down_rgb) - luma(up_rgb);
+    if (gx * gx + gy * gy).sqrt() < 8.0 {
+        return None;
+    }
+    Some((gy.atan2(gx).to_degrees() + 90.0).rem_euclid(180.0))
+}
+
 pub(crate) fn detail_multiplier(
     detail_weights: &[f32],
     pixel_index: usize,
     boost: f64,
     old_error_sq: f64,
 ) -> f64 {
+    let detail = detail_weights.get(pixel_index).copied().unwrap_or(0.0) as f64;
+    detail_multiplier_for_weight(detail, boost, old_error_sq)
+}
+
+pub(crate) fn detail_multiplier_for_weight(
+    detail_weight: f64,
+    boost: f64,
+    old_error_sq: f64,
+) -> f64 {
     if boost <= 0.0 {
         return 1.0;
     }
-    let detail = detail_weights.get(pixel_index).copied().unwrap_or(0.0) as f64;
-    1.0 + boost * detail * detail_residual_factor(old_error_sq)
+    1.0 + boost * detail_weight.max(0.0) * detail_residual_factor(old_error_sq)
 }
 
 pub(crate) fn detail_residual_factor(old_error_sq: f64) -> f64 {
@@ -229,6 +295,38 @@ mod tests {
     }
 
     #[test]
+    fn detail_line_angle_follows_horizontal_dark_stroke() {
+        let mut target = vec![240u8; 5 * 5 * 3];
+        for x in 0..5 {
+            let offset = (2 * 5 + x) * 3;
+            target[offset] = 10;
+            target[offset + 1] = 10;
+            target[offset + 2] = 10;
+        }
+
+        let angle = detail_line_angle_degrees(5, 5, &target, None, 2.0, 1.0)
+            .expect("horizontal stroke should produce a line angle");
+
+        assert!(angle <= 5.0 || angle >= 175.0);
+    }
+
+    #[test]
+    fn detail_line_angle_follows_vertical_dark_stroke() {
+        let mut target = vec![240u8; 5 * 5 * 3];
+        for y in 0..5 {
+            let offset = (y * 5 + 2) * 3;
+            target[offset] = 10;
+            target[offset + 1] = 10;
+            target[offset + 2] = 10;
+        }
+
+        let angle = detail_line_angle_degrees(5, 5, &target, None, 1.0, 2.0)
+            .expect("vertical stroke should produce a line angle");
+
+        assert!((angle - 90.0).abs() <= 5.0);
+    }
+
+    #[test]
     fn detail_multiplier_is_one_without_boost() {
         let weights = vec![0.5];
 
@@ -241,6 +339,16 @@ mod tests {
             2.0
         );
         assert_eq!(detail_multiplier(&weights, 0, 2.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn detail_multiplier_for_weight_matches_indexed_multiplier() {
+        let weights = vec![0.25, 0.75];
+
+        assert_eq!(
+            detail_multiplier(&weights, 1, 1.5, DETAIL_RESIDUAL_FULL),
+            detail_multiplier_for_weight(0.75, 1.5, DETAIL_RESIDUAL_FULL)
+        );
     }
 
     #[test]

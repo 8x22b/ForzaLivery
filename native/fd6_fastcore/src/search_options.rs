@@ -100,6 +100,19 @@ impl SearchOptions {
         }
     }
 
+    pub fn target_detail_focus_chance(&self) -> f64 {
+        if !self.detail_phases || self.detail_boost <= 0.0 {
+            return 0.0;
+        }
+        if self.detail_progress >= 0.85 {
+            0.16
+        } else if self.detail_progress >= 0.45 {
+            0.08
+        } else {
+            0.02
+        }
+    }
+
     pub fn effective_detail_boost(&self) -> f64 {
         if self.detail_boost <= 0.0 {
             return 0.0;
@@ -111,12 +124,13 @@ impl SearchOptions {
     }
 }
 
-pub fn overpaint_multiplier(old_error_sq: f64, penalty: f64) -> f64 {
+pub fn overpaint_multiplier(old_error_sq: f64, penalty: f64, detail_weight: f64) -> f64 {
     if penalty <= 1.0 || old_error_sq >= OVERPAINT_PROTECT_ERROR_SQ {
         return 1.0;
     }
     let protection = (1.0 - old_error_sq / OVERPAINT_PROTECT_ERROR_SQ).clamp(0.0, 1.0);
-    1.0 + (penalty - 1.0) * protection
+    let edge_protection = detail_weight.clamp(0.0, 1.0);
+    1.0 + (penalty - 1.0) * protection * (1.0 + edge_protection)
 }
 
 fn sanitize_alpha_values(values: Vec<u8>) -> Vec<u8> {
@@ -188,15 +202,28 @@ mod tests {
         let options = SearchOptions::new(None, 0, 1.0, true, 3.0, 0.0);
         let penalty = options.effective_overpaint_penalty();
 
-        assert_eq!(overpaint_multiplier(0.0, penalty), 3.0);
-        assert!(overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 0.5, penalty) > 1.0);
+        assert_eq!(overpaint_multiplier(0.0, penalty, 0.0), 3.0);
+        assert!(overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 0.5, penalty, 0.0) > 1.0);
         assert_eq!(
-            overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ, penalty),
+            overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ, penalty, 0.0),
             1.0
         );
         assert_eq!(
-            overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 4.0, penalty),
+            overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 4.0, penalty, 0.0),
             1.0
+        );
+    }
+
+    #[test]
+    fn overpaint_multiplier_protects_clean_edges_more_than_flat_pixels() {
+        let penalty =
+            SearchOptions::new(None, 0, 1.0, true, 2.0, 1.5).effective_overpaint_penalty();
+
+        assert_eq!(overpaint_multiplier(0.0, penalty, 0.0), 2.0);
+        assert_eq!(overpaint_multiplier(0.0, penalty, 1.0), 3.0);
+        assert!(
+            overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 0.5, penalty, 1.0)
+                > overpaint_multiplier(OVERPAINT_PROTECT_ERROR_SQ * 0.5, penalty, 0.0)
         );
     }
 
@@ -210,5 +237,18 @@ mod tests {
         assert!(early.effective_detail_boost() > 0.0);
         assert!(early.effective_detail_boost() < late.effective_detail_boost());
         assert_eq!(late.effective_detail_boost(), 1.4);
+    }
+
+    #[test]
+    fn target_detail_focus_is_late_phase_only() {
+        let plain = SearchOptions::new(None, 0, 0.0, false, 1.0, 1.4);
+        let no_detail = SearchOptions::new(None, 0, 1.0, true, 1.0, 0.0);
+        let early = SearchOptions::new(None, 0, 0.0, true, 1.0, 1.4);
+        let late = SearchOptions::new(None, 0, 1.0, true, 1.0, 1.4);
+
+        assert_eq!(plain.target_detail_focus_chance(), 0.0);
+        assert_eq!(no_detail.target_detail_focus_chance(), 0.0);
+        assert!(early.target_detail_focus_chance() > 0.0);
+        assert!(early.target_detail_focus_chance() < late.target_detail_focus_chance());
     }
 }

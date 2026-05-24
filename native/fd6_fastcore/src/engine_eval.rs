@@ -1,5 +1,5 @@
 use crate::engine::{FastCoreEngine, STICKER_OVERLAP_MIN};
-use crate::engine_detail::detail_multiplier;
+use crate::engine_detail::{detail_multiplier, detail_multiplier_for_weight};
 use crate::engine_math::{
     blend_channel, channel_sq, clamp_byte, pack_rgb, pixel_index, pixel_sq_error, span_pixel_count,
 };
@@ -184,19 +184,15 @@ impl FastCoreEngine {
                 let new_sq = channel_sq(self.target[idx], nr)
                     + channel_sq(self.target[idx + 1], ng)
                     + channel_sq(self.target[idx + 2], nb);
+                let detail_weight = self.detail_weights[span.y * self.width + x] as f64;
                 let delta = old_sq - new_sq;
                 let weighted_delta = if delta < 0.0 {
-                    delta * overpaint_multiplier(old_sq, overpaint_penalty)
+                    delta * overpaint_multiplier(old_sq, overpaint_penalty, detail_weight)
                 } else {
                     delta
                 };
                 improvement += weighted_delta
-                    * detail_multiplier(
-                        &self.detail_weights,
-                        span.y * self.width + x,
-                        detail_boost,
-                        old_sq,
-                    );
+                    * detail_multiplier_for_weight(detail_weight, detail_boost, old_sq);
             }
         }
         improvement

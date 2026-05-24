@@ -6,12 +6,13 @@ use rand::{Rng, SeedableRng};
 use rayon::prelude::*;
 
 use crate::engine::FastCoreEngine;
+use crate::engine_detail::detail_line_angle_degrees;
 use crate::engine_math::{
     best_scored_candidate, compare_scored_candidates, pixel_index, pixel_sq_error,
     select_shape_kinds,
 };
 use crate::search_options::SearchOptions;
-use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeRecord};
+use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeKind, ShapeRecord};
 
 impl FastCoreEngine {
     pub(crate) fn step_impl(
@@ -26,6 +27,9 @@ impl FastCoreEngine {
         let kinds = select_shape_kinds(&shape_types);
         let initial_budget = random_samples.max(1);
         let mut rng = SmallRng::seed_from_u64(seed);
+        let effective_detail_boost = options.effective_detail_boost();
+        let global_focus_chance = options.global_focus_chance();
+        let target_detail_focus_chance = options.target_detail_focus_chance();
 
         let mut population = Vec::with_capacity(initial_budget);
         for _ in 0..initial_budget {
@@ -34,16 +38,24 @@ impl FastCoreEngine {
                 .ok_or_else(|| PyRuntimeError::new_err("shape kind pool unexpectedly empty"))?;
             let focus = self.sample_focus_point(
                 &mut rng,
-                options.global_focus_chance(),
-                options.effective_detail_boost(),
+                global_focus_chance,
+                target_detail_focus_chance,
+                effective_detail_boost,
             );
-            population.push(ShapeRecord::random_scaled(
+            let shape = ShapeRecord::random_scaled(
                 kind,
                 &mut rng,
                 self.width,
                 self.height,
                 focus,
                 options.random_size_scale(),
+            );
+            population.push(self.guide_line_candidate(
+                shape,
+                kind,
+                focus,
+                &mut rng,
+                effective_detail_boost,
             ));
         }
 
@@ -195,8 +207,12 @@ impl FastCoreEngine {
         &self,
         rng: &mut SmallRng,
         global_chance: f64,
+        target_detail_chance: f64,
         detail_boost: f64,
     ) -> (f64, f64) {
+        if rng.gen_bool(target_detail_chance.clamp(0.0, 1.0)) {
+            return self.sample_target_detail_focus_point(rng, detail_boost);
+        }
         if rng.gen_bool(global_chance.clamp(0.0, 1.0)) {
             return self.sample_global_point(rng);
         }
@@ -218,6 +234,36 @@ impl FastCoreEngine {
             }
             if pick <= weight {
                 return self.sample_detail_point_in_tile(index, rng, boost);
+            }
+            pick -= weight;
+        }
+        self.sample_global_point(rng)
+    }
+
+    fn sample_target_detail_focus_point(
+        &self,
+        rng: &mut SmallRng,
+        detail_boost: f64,
+    ) -> (f64, f64) {
+        if detail_boost <= 0.0 {
+            return self.sample_global_point(rng);
+        }
+        let total: f64 = self
+            .tile_detail_weights
+            .iter()
+            .map(|weight| weight.max(0.0).powi(2))
+            .sum();
+        if total <= 0.0 {
+            return self.sample_global_point(rng);
+        }
+        let mut pick = rng.gen_range(0.0..total);
+        for (index, weight) in self.tile_detail_weights.iter().enumerate() {
+            let weight = weight.max(0.0).powi(2);
+            if weight == 0.0 {
+                continue;
+            }
+            if pick <= weight {
+                return self.sample_detail_point_in_tile(index, rng, detail_boost);
             }
             pick -= weight;
         }
@@ -285,5 +331,44 @@ impl FastCoreEngine {
             .max(0.0);
         error.max(0.0) * (1.0 + 0.25 * detail_boost * detail_weight)
             + detail_error * detail_boost * 3.0
+    }
+
+    fn guide_line_candidate(
+        &self,
+        shape: ShapeRecord,
+        kind: ShapeKind,
+        focus: (f64, f64),
+        rng: &mut SmallRng,
+        detail_boost: f64,
+    ) -> ShapeRecord {
+        if kind != ShapeKind::Line || detail_boost <= 0.0 {
+            return shape;
+        }
+        let Some(angle) = detail_line_angle_degrees(
+            self.width,
+            self.height,
+            &self.target,
+            self.alpha_mask.as_deref(),
+            focus.0,
+            focus.1,
+        ) else {
+            return shape;
+        };
+        match shape {
+            ShapeRecord::Line {
+                x,
+                y,
+                half_len,
+                half_thickness,
+                ..
+            } => ShapeRecord::Line {
+                x,
+                y,
+                half_len,
+                half_thickness,
+                angle: (angle + rng.gen_range(-12.0..=12.0)).rem_euclid(180.0),
+            },
+            other => other,
+        }
     }
 }
