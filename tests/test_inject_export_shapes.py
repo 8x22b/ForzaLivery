@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import struct
+from types import SimpleNamespace
+
+import pytest
+
+from fd6.inject import VinylGroupHandle
+from fd6.inject.export_shapes import (
+    FORZA_SUPPORTED_SHAPE_TYPES,
+    is_forza_ellipse_shape,
+    normalize_forza_shape_dict,
+    transform_forza_position,
+)
+from fd6.inject.fh6_injector import (
+    FH6Injector,
+    LAYER_COLOR_OFF,
+    LAYER_MASK_OFF,
+    LAYER_POS_OFF,
+    LAYER_ROT_OFF,
+    LAYER_SCALE_OFF,
+    LAYER_SHAPE_ID_OFF,
+    _shape_scale,
+)
+
+
+class FakeWriterProcess:
+    def __init__(self) -> None:
+        self.writes: list[tuple[int, bytes]] = []
+
+    def write(self, addr: int, data: bytes) -> None:
+        self.writes.append((addr, data))
+
+
+def test_normalize_forza_shape_dict_rejects_triangle() -> None:
+    with pytest.raises(ValueError, match="triangle"):
+        normalize_forza_shape_dict({"type": "triangle", "x1": 0, "y1": 0})
+
+
+def test_normalize_forza_shape_dict_accepts_supported_types() -> None:
+    for type_name in FORZA_SUPPORTED_SHAPE_TYPES:
+        normalized = normalize_forza_shape_dict({"type": type_name, "x": 10, "y": 20})
+
+        assert normalized["type"] == type_name
+
+
+def test_transform_forza_position_centers_and_inverts_y() -> None:
+    pos = transform_forza_position({"x": 75.0, "y": 40.0}, image_size=(100, 60), coord_scale=2.0)
+
+    assert pos == (50.0, -20.0)
+
+
+def test_transform_forza_position_without_image_size_keeps_origin_based_x() -> None:
+    pos = transform_forza_position({"x": 12.5, "y": 8.0}, image_size=None, coord_scale=1.5)
+
+    assert pos == (18.75, -12.0)
+
+
+def test_shape_scale_respects_coord_scale() -> None:
+    sx, sy = _shape_scale({"type": "rotated_rectangle", "hw": 10.0, "hh": 4.0}, 2.0, coord_scale=1.5)
+
+    assert sx == 7.5
+    assert sy == 3.0
+
+
+def test_is_forza_ellipse_shape_matches_export_semantics() -> None:
+    assert is_forza_ellipse_shape("circle") is True
+    assert is_forza_ellipse_shape("rotated_ellipse") is True
+    assert is_forza_ellipse_shape("rotated_rectangle") is False
+
+
+def test_inject_rejects_unsupported_triangle_before_writing(monkeypatch) -> None:
+    injector = FH6Injector(pid=1234, profile=SimpleNamespace())
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x1000_0000]})
+
+    result = injector.inject(
+        [{"type": "triangle", "x1": 0, "y1": 0, "x2": 1, "y2": 0, "x3": 0, "y3": 1, "color": [1, 2, 3, 255]}],
+        handle,
+    )
+
+    assert result.success is False
+    assert "triangle" in result.message
+    assert proc.writes == []
+
+
+def test_inject_writes_centered_position_and_scaled_geometry(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x2000_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "rotated_rectangle",
+                "x": 75.0,
+                "y": 40.0,
+                "hw": 10.0,
+                "hh": 4.0,
+                "angle": 30.0,
+                "color": [10, 20, 30, 40],
+            }
+        ],
+        handle,
+        image_size=(100, 60),
+        coord_scale=2.0,
+    )
+
+    assert result.success is True
+    writes = {addr - 0x2000_0000: data for addr, data in proc.writes}
+    assert struct.unpack("<2f", writes[LAYER_POS_OFF]) == (50.0, -20.0)
+    assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((20.0 / 127.0, 8.0 / 127.0))
+    assert struct.unpack("<f", writes[LAYER_ROT_OFF])[0] == 330.0
+    assert writes[LAYER_COLOR_OFF] == bytes([10, 20, 30, 255])
+    assert writes[LAYER_SHAPE_ID_OFF] == bytes([101])
+    assert writes[LAYER_MASK_OFF] == bytes([0])

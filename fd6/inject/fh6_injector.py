@@ -37,6 +37,11 @@ from ctypes import wintypes
 from pathlib import Path
 
 from fd6.inject import Injector, VinylGroupHandle, InjectResult
+from fd6.inject.export_shapes import (
+    is_forza_ellipse_shape,
+    normalize_forza_shape_dict,
+    transform_forza_position,
+)
 from fd6.inject.game_profiles import GameProfile, default_profile
 from fd6.inject.patterns_io import DEFAULT_PATTERNS_PATH, load_patterns
 from fd6.inject.region_order import split_priority_band
@@ -553,20 +558,20 @@ def _pack_color(shape_dict: dict) -> bytes:
     return bytes([r, g, b, 255])  # alpha must be 0 or 255; default to 255
 
 
-def _shape_scale(shape_dict: dict, scale_div: float) -> tuple[float, float]:
+def _shape_scale(shape_dict: dict, scale_div: float, coord_scale: float = 1.0) -> tuple[float, float]:
     """Return FD6 half-dimensions packed into Forza scale units."""
     if "rx" in shape_dict:
         return (
-            float(shape_dict["rx"]) / scale_div,
-            float(shape_dict.get("ry", shape_dict["rx"])) / scale_div,
+            (float(shape_dict["rx"]) * coord_scale) / scale_div,
+            (float(shape_dict.get("ry", shape_dict["rx"])) * coord_scale) / scale_div,
         )
     if "r" in shape_dict:
-        scale = float(shape_dict["r"]) / scale_div
+        scale = (float(shape_dict["r"]) * coord_scale) / scale_div
         return scale, scale
     if "hw" in shape_dict:
         return (
-            float(shape_dict["hw"]) / scale_div,
-            float(shape_dict.get("hh", shape_dict["hw"])) / scale_div,
+            (float(shape_dict["hw"]) * coord_scale) / scale_div,
+            (float(shape_dict.get("hh", shape_dict["hw"])) * coord_scale) / scale_div,
         )
     return 1.0, 1.0
 
@@ -818,13 +823,21 @@ class FH6Injector(Injector):
 
         # Normalize shapes to dicts
         shape_dicts: list[dict] = []
-        for s in shapes:
+        for index, s in enumerate(shapes):
             if hasattr(s, "to_json"):
-                shape_dicts.append(s.to_json())
+                raw_shape = s.to_json()
             elif isinstance(s, dict):
-                shape_dicts.append(s)
+                raw_shape = s
             else:
                 raise TypeError(f"Unsupported shape type: {type(s)!r}")
+            try:
+                shape_dicts.append(normalize_forza_shape_dict(raw_shape))
+            except ValueError as exc:
+                return InjectResult(
+                    success=False,
+                    shapes_written=0,
+                    message=f"Shape #{index + 1} cannot be injected into Forza: {exc}",
+                )
         n = len(shape_dicts)
         if n > len(layer_addrs):
             return InjectResult(
@@ -847,21 +860,20 @@ class FH6Injector(Injector):
                     progress_cb(written, n)
                 continue
             shape_type = sd.get("type", "rotated_ellipse")
-            is_ellipse = "ellipse" in shape_type or shape_type == "circle"
+            is_ellipse = is_forza_ellipse_shape(str(shape_type))
             scale_div = (
                 self.profile.scale_divisor_ellipse if is_ellipse
                 else self.profile.scale_divisor_other
             )
 
             try:
-                # Position: X, -Y (Y negated per bvzrays)
-                x = float(sd.get("x", 0.0))
-                y = float(sd.get("y", 0.0))
-                self._proc.write(lptr + LAYER_POS_OFF, struct.pack('<2f', x, -y))
+                # Position: image-space center -> Forza layer-space, with Y negated per bvzrays.
+                pos_x, pos_y = transform_forza_position(sd, image_size=image_size, coord_scale=coord_scale)
+                self._proc.write(lptr + LAYER_POS_OFF, struct.pack('<2f', pos_x, pos_y))
                 bytes_total += 8
 
                 # Scale: half-width/half-height divided by the game-specific divisor.
-                sx, sy = _shape_scale(sd, scale_div)
+                sx, sy = _shape_scale(sd, scale_div, coord_scale=coord_scale)
                 self._proc.write(lptr + LAYER_SCALE_OFF, struct.pack('<2f', sx, sy))
                 bytes_total += 8
 

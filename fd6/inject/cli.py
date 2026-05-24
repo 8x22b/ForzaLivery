@@ -241,7 +241,9 @@ def cmd_inject(args) -> int:
             print(f"[!] {len(shapes)} shapes > {handle.layer_count} slots — load a larger template vinyl group "
                   f"(e.g., 3000 spheres for full quality).")
             return 2
-        result = inj.inject(shapes, handle)
+        img_w, img_h = doc.image_size if doc.image_size else (0, 0)
+        image_size = (img_w, img_h) if img_w > 0 and img_h > 0 else None
+        result = inj.inject(shapes, handle, image_size=image_size, coord_scale=1.0)
         if result.success:
             print(f"[OK] {result.message}")
             return 0
