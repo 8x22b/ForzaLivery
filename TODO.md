@@ -7,21 +7,29 @@
 - Внешние primitives вне 500-слойной группы хранятся как обычные transform-based layers (`position/scale/rotation/color/shape_id`) в тех же heap-регионах, что и шаблонная группа.
 
 ### Observed in live memory
-- При сцене `500 white squares + external gradient square + external triangle` найдены два внешних белых слоя дефолтного размера:
-  - `0x22751be2d30` с `shape_id = 213`
-  - `0x227517f4000` с `shape_id = 221`
+- При сцене `500 white squares + external gradient square + external triangle` найдены два внешних белых слоя дефолтного размера с `shape_id = 221`.
+- При сцене `500 white squares + external gradient square`, где квадрат есть и в редакторе, и в clipboard, найдены два внешних белых слоя дефолтного размера с `shape_id = 213`.
 - Оба слоя имеют `color=(255,255,255,255)`, `pos=(0,0)`, `scale=(1,1)`, `rot=0`, `mask=0`.
-- Один из них соответствует gradient square, второй — triangle, но текущий снимок сам по себе ещё не позволяет однозначно подписать, какой id к какой фигуре относится без отдельной изоляции по одному primitive за раз.
+- Наиболее вероятная текущая интерпретация:
+  - `shape_id = 213` -> gradient square
+  - `shape_id = 221` -> gradient triangle
+- Дубли появляются из-за editor/clipboard state, а не потому что одна фигура обязана жить в двух разных `shape_id`.
+- Даже у двух копий одной и той же gradient shape есть различия в дополнительных полях/указателях внутри layer-struct:
+  - заметные различия видны в диапазоне примерно `0x54..0x6C`;
+  - также отличаются pointer-like поля начиная примерно с `0x80`.
+- Это похоже на один и тот же primitive-тип с разным owner/editor state, а не обязательно на разные subtype-поля формы.
 
 ### Important implication
-- Подтверждены transform-based внешние primitives с отдельными `shape_id`, но соответствие `shape_id -> конкретная фигура` для `gradient square` и `triangle` нужно дожать отдельными изолированными сценами.
+- Подтверждены отдельные `shape_id` как минимум для двух gradient primitives.
+- Clipboard/editor state создаёт дубли слоя, поэтому при реверсе надо учитывать owner/state fields и не принимать каждую найденную копию за новую фигуру.
 - Текущий FD6 `triangle` всё равно нельзя считать доказанно совместимым с Forza-export, пока не найден реальный triangle primitive и его shape id.
 
 ### Next implementation steps
-- Переизолировать gradient square и triangle по отдельности:
-  - сцена только с одним external gradient square;
-  - сцена только с одним external triangle.
-- После повторного изолированного снятия зафиксировать, какой из `shape_id` (`213` или `221`) соответствует triangle, а какой gradient square.
+- Добавить поддержку:
+  - `shape_id = 213` как gradient square;
+  - `shape_id = 221` как gradient triangle.
+- Перед записью таких фигур понять, какие дополнительные поля кроме `shape_id` обязательны для корректного editor state, а какие можно безопасно игнорировать.
+- Проверить, какие поля меняются при повороте и изменении масштаба одной и той же gradient фигуры.
 - Не маппить произвольный vertex-based `triangle` напрямую в память игры, пока triangle primitive не подтверждён.
 - После нахождения triangle primitive решить, как конвертировать engine-triangle:
   - либо в `forza_triangle`, если геометрия достаточно близка;
