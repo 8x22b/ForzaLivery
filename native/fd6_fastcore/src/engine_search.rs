@@ -14,6 +14,13 @@ use crate::engine_math::{
 use crate::search_options::SearchOptions;
 use crate::types::{EvaluatedCandidate, ScoredCandidate, ShapeKind, ShapeRecord};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FocusMode {
+    Global,
+    Tile,
+    UnresolvedDetail,
+}
+
 impl FastCoreEngine {
     pub(crate) fn step_impl(
         &mut self,
@@ -25,30 +32,46 @@ impl FastCoreEngine {
         options: &SearchOptions,
     ) -> PyResult<Option<PyObject>> {
         let kinds = select_shape_kinds(&shape_types);
+        let detail_kinds: Vec<ShapeKind> = kinds
+            .iter()
+            .copied()
+            .filter(|kind| matches!(kind, ShapeKind::Line | ShapeKind::RotatedRectangle))
+            .collect();
         let initial_budget = random_samples.max(1);
         let mut rng = SmallRng::seed_from_u64(seed);
         let effective_detail_boost = options.effective_detail_boost();
         let global_focus_chance = options.global_focus_chance();
-        let target_detail_focus_chance = options.target_detail_focus_chance();
+        let unresolved_detail_focus_chance = options.unresolved_detail_focus_chance();
 
         let mut population = Vec::with_capacity(initial_budget);
         for _ in 0..initial_budget {
-            let kind = *kinds
-                .choose(&mut rng)
-                .ok_or_else(|| PyRuntimeError::new_err("shape kind pool unexpectedly empty"))?;
-            let focus = self.sample_focus_point(
+            let (focus, focus_mode) = self.sample_focus_point(
                 &mut rng,
                 global_focus_chance,
-                target_detail_focus_chance,
+                unresolved_detail_focus_chance,
                 effective_detail_boost,
             );
+            let kind_pool = if focus_mode == FocusMode::UnresolvedDetail && !detail_kinds.is_empty() {
+                &detail_kinds
+            } else {
+                &kinds
+            };
+            let kind = *kind_pool
+                .choose(&mut rng)
+                .ok_or_else(|| PyRuntimeError::new_err("shape kind pool unexpectedly empty"))?;
+            let size_scale = options.random_size_scale()
+                * if focus_mode == FocusMode::UnresolvedDetail {
+                    options.unresolved_detail_size_scale()
+                } else {
+                    1.0
+                };
             let shape = ShapeRecord::random_scaled(
                 kind,
                 &mut rng,
                 self.width,
                 self.height,
                 focus,
-                options.random_size_scale(),
+                size_scale.max(0.08),
             );
             population.push(self.guide_line_candidate(
                 shape,
@@ -207,14 +230,17 @@ impl FastCoreEngine {
         &self,
         rng: &mut SmallRng,
         global_chance: f64,
-        target_detail_chance: f64,
+        unresolved_detail_chance: f64,
         detail_boost: f64,
-    ) -> (f64, f64) {
-        if rng.gen_bool(target_detail_chance.clamp(0.0, 1.0)) {
-            return self.sample_target_detail_focus_point(rng, detail_boost);
+    ) -> ((f64, f64), FocusMode) {
+        if rng.gen_bool(unresolved_detail_chance.clamp(0.0, 1.0)) {
+            return (
+                self.sample_unresolved_detail_focus_point(rng, detail_boost),
+                FocusMode::UnresolvedDetail,
+            );
         }
         if rng.gen_bool(global_chance.clamp(0.0, 1.0)) {
-            return self.sample_global_point(rng);
+            return (self.sample_global_point(rng), FocusMode::Global);
         }
         let boost = detail_boost.max(0.0);
         let total: f64 = self
@@ -224,7 +250,7 @@ impl FastCoreEngine {
             .map(|(index, error)| self.detail_weighted_tile_error(index, *error, boost))
             .sum();
         if total <= 0.0 {
-            return self.sample_global_point(rng);
+            return (self.sample_global_point(rng), FocusMode::Global);
         }
         let mut pick = rng.gen_range(0.0..total);
         for (index, error) in self.tile_errors.iter().enumerate() {
@@ -233,14 +259,17 @@ impl FastCoreEngine {
                 continue;
             }
             if pick <= weight {
-                return self.sample_detail_point_in_tile(index, rng, boost);
+                return (
+                    self.sample_detail_point_in_tile(index, rng, boost),
+                    FocusMode::Tile,
+                );
             }
             pick -= weight;
         }
-        self.sample_global_point(rng)
+        (self.sample_global_point(rng), FocusMode::Global)
     }
 
-    fn sample_target_detail_focus_point(
+    fn sample_unresolved_detail_focus_point(
         &self,
         rng: &mut SmallRng,
         detail_boost: f64,
@@ -249,16 +278,16 @@ impl FastCoreEngine {
             return self.sample_global_point(rng);
         }
         let total: f64 = self
-            .tile_detail_weights
+            .tile_detail_errors
             .iter()
-            .map(|weight| weight.max(0.0).powi(2))
+            .map(|error| error.max(0.0).powf(1.2))
             .sum();
         if total <= 0.0 {
             return self.sample_global_point(rng);
         }
         let mut pick = rng.gen_range(0.0..total);
-        for (index, weight) in self.tile_detail_weights.iter().enumerate() {
-            let weight = weight.max(0.0).powi(2);
+        for (index, error) in self.tile_detail_errors.iter().enumerate() {
+            let weight = error.max(0.0).powf(1.2);
             if weight == 0.0 {
                 continue;
             }

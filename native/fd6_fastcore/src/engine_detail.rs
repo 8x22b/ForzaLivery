@@ -109,6 +109,9 @@ pub(crate) fn detail_line_angle_degrees(
         return None;
     }
     let center_rgb = rgb_at(width, target, alpha_mask, x, y, None);
+    if ink_protection_weight(center_rgb) < 0.35 {
+        return None;
+    }
     let left_rgb = rgb_at(
         width,
         target,
@@ -141,12 +144,43 @@ pub(crate) fn detail_line_angle_degrees(
         (y + 1).min(height - 1),
         Some(center_rgb),
     );
-    let gx = luma(right_rgb) - luma(left_rgb);
-    let gy = luma(down_rgb) - luma(up_rgb);
-    if (gx * gx + gy * gy).sqrt() < 8.0 {
+    let horizontal_line_score = rgb_distance_sq(center_rgb, up_rgb) + rgb_distance_sq(center_rgb, down_rgb);
+    let vertical_line_score = rgb_distance_sq(center_rgb, left_rgb) + rgb_distance_sq(center_rgb, right_rgb);
+    if horizontal_line_score > vertical_line_score * 1.15 && horizontal_line_score.sqrt() >= 12.0 {
+        return Some(0.0);
+    }
+    if vertical_line_score > horizontal_line_score * 1.15 && vertical_line_score.sqrt() >= 12.0 {
+        return Some(90.0);
+    }
+    let mut best = None;
+    for (dx, dy) in [
+        (-1isize, -1isize),
+        (0, -1),
+        (1, -1),
+        (-1, 0),
+        (1, 0),
+        (-1, 1),
+        (0, 1),
+        (1, 1),
+    ] {
+        let nx = x.saturating_add_signed(dx).min(width - 1);
+        let ny = y.saturating_add_signed(dy).min(height - 1);
+        let neighbor_rgb = rgb_at(width, target, alpha_mask, nx, ny, Some(center_rgb));
+        let diff_sq = rgb_distance_sq(center_rgb, neighbor_rgb);
+        if best
+            .map(|(_, best_diff_sq)| diff_sq > best_diff_sq)
+            .unwrap_or(true)
+        {
+            best = Some(((dx, dy), diff_sq));
+        }
+    }
+    let Some(((dx, dy), diff_sq)) = best else {
+        return None;
+    };
+    if diff_sq.sqrt() < 12.0 {
         return None;
     }
-    Some((gy.atan2(gx).to_degrees() + 90.0).rem_euclid(180.0))
+    Some(((dy as f64).atan2(dx as f64).to_degrees() + 90.0).rem_euclid(180.0))
 }
 
 pub(crate) fn detail_multiplier(
@@ -175,6 +209,18 @@ pub(crate) fn detail_residual_factor(old_error_sq: f64) -> f64 {
         .clamp(0.0, 1.0)
 }
 
+pub(crate) fn ink_protection_weight(rgb: [f64; 3]) -> f64 {
+    let luma_weight = (1.0 - luma(rgb) / 255.0).clamp(0.0, 1.0);
+    let max_chan = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min_chan = rgb[0].min(rgb[1]).min(rgb[2]);
+    let saturation = if max_chan <= 0.0 {
+        0.0
+    } else {
+        ((max_chan - min_chan) / max_chan).clamp(0.0, 1.0)
+    };
+    (luma_weight * (0.7 + 0.3 * (1.0 - saturation))).clamp(0.0, 1.0)
+}
+
 fn detail_weight(left: [f64; 3], right: [f64; 3], up: [f64; 3], down: [f64; 3]) -> f64 {
     let luma_gx = luma(right) - luma(left);
     let luma_gy = luma(down) - luma(up);
@@ -189,6 +235,10 @@ fn detail_weight(left: [f64; 3], right: [f64; 3], up: [f64; 3], down: [f64; 3]) 
         ((rgb_gx_sq + rgb_gy_sq).sqrt() / (DETAIL_NORMALIZER * 3.0_f64.sqrt())).clamp(0.0, 1.0);
 
     luma_weight.max(rgb_weight)
+}
+
+fn rgb_distance_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
 }
 
 fn rgb_at(
@@ -304,7 +354,7 @@ mod tests {
             target[offset + 2] = 10;
         }
 
-        let angle = detail_line_angle_degrees(5, 5, &target, None, 2.0, 1.0)
+        let angle = detail_line_angle_degrees(5, 5, &target, None, 2.0, 2.0)
             .expect("horizontal stroke should produce a line angle");
 
         assert!(angle <= 5.0 || angle >= 175.0);
@@ -320,10 +370,23 @@ mod tests {
             target[offset + 2] = 10;
         }
 
-        let angle = detail_line_angle_degrees(5, 5, &target, None, 1.0, 2.0)
+        let angle = detail_line_angle_degrees(5, 5, &target, None, 2.0, 2.0)
             .expect("vertical stroke should produce a line angle");
 
         assert!((angle - 90.0).abs() <= 5.0);
+    }
+
+    #[test]
+    fn detail_line_angle_skips_bright_highlight_edges() {
+        let mut target = vec![15u8; 5 * 5 * 3];
+        for y in 0..5 {
+            let offset = (y * 5 + 2) * 3;
+            target[offset] = 235;
+            target[offset + 1] = 235;
+            target[offset + 2] = 235;
+        }
+
+        assert!(detail_line_angle_degrees(5, 5, &target, None, 2.0, 2.0).is_none());
     }
 
     #[test]
@@ -357,5 +420,14 @@ mod tests {
         assert_eq!(detail_residual_factor(DETAIL_RESIDUAL_START), 0.0);
         assert!(detail_residual_factor(DETAIL_RESIDUAL_FULL * 0.5) > 0.0);
         assert_eq!(detail_residual_factor(DETAIL_RESIDUAL_FULL), 1.0);
+    }
+
+    #[test]
+    fn ink_protection_prefers_dark_neutral_pixels_over_bright_highlights() {
+        let dark_ink = ink_protection_weight([20.0, 20.0, 20.0]);
+        let bright_highlight = ink_protection_weight([230.0, 230.0, 230.0]);
+
+        assert!(dark_ink > 0.8);
+        assert!(bright_highlight < 0.2);
     }
 }

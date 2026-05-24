@@ -100,16 +100,25 @@ impl SearchOptions {
         }
     }
 
-    pub fn target_detail_focus_chance(&self) -> f64 {
+    pub fn unresolved_detail_focus_chance(&self) -> f64 {
         if !self.detail_phases || self.detail_boost <= 0.0 {
             return 0.0;
         }
-        if self.detail_progress >= 0.85 {
-            0.16
-        } else if self.detail_progress >= 0.45 {
-            0.08
+        if self.detail_progress >= 0.92 {
+            0.12
         } else {
-            0.02
+            0.0
+        }
+    }
+
+    pub fn unresolved_detail_size_scale(&self) -> f64 {
+        if !self.detail_phases || self.detail_boost <= 0.0 {
+            return 1.0;
+        }
+        if self.detail_progress >= 0.92 {
+            0.38
+        } else {
+            1.0
         }
     }
 
@@ -240,15 +249,28 @@ mod tests {
     }
 
     #[test]
-    fn target_detail_focus_is_late_phase_only() {
+    fn unresolved_detail_focus_is_late_phase_only() {
         let plain = SearchOptions::new(None, 0, 0.0, false, 1.0, 1.4);
         let no_detail = SearchOptions::new(None, 0, 1.0, true, 1.0, 0.0);
         let early = SearchOptions::new(None, 0, 0.0, true, 1.0, 1.4);
         let late = SearchOptions::new(None, 0, 1.0, true, 1.0, 1.4);
 
-        assert_eq!(plain.target_detail_focus_chance(), 0.0);
-        assert_eq!(no_detail.target_detail_focus_chance(), 0.0);
-        assert!(early.target_detail_focus_chance() > 0.0);
-        assert!(early.target_detail_focus_chance() < late.target_detail_focus_chance());
+        assert_eq!(plain.unresolved_detail_focus_chance(), 0.0);
+        assert_eq!(no_detail.unresolved_detail_focus_chance(), 0.0);
+        assert_eq!(early.unresolved_detail_focus_chance(), 0.0);
+        assert!(late.unresolved_detail_focus_chance() > 0.0);
+    }
+
+    #[test]
+    fn unresolved_detail_focus_uses_smaller_shapes() {
+        let plain = SearchOptions::new(None, 0, 1.0, false, 1.0, 1.4);
+        let early = SearchOptions::new(None, 0, 0.0, true, 1.0, 1.4);
+        let mid = SearchOptions::new(None, 0, 0.85, true, 1.0, 1.4);
+        let late = SearchOptions::new(None, 0, 0.95, true, 1.0, 1.4);
+
+        assert_eq!(plain.unresolved_detail_size_scale(), 1.0);
+        assert_eq!(early.unresolved_detail_size_scale(), 1.0);
+        assert_eq!(mid.unresolved_detail_size_scale(), 1.0);
+        assert!(late.unresolved_detail_size_scale() < 1.0);
     }
 }

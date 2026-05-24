@@ -70,6 +70,14 @@ fn target_luma(rgb: vec3<f32>) -> f32 {
   return 0.2126 * rgb.x + 0.7152 * rgb.y + 0.0722 * rgb.z;
 }
 
+fn ink_protection_weight(rgb: vec3<f32>) -> f32 {
+  let luma_weight = clamp(1.0 - target_luma(rgb) / 255.0, 0.0, 1.0);
+  let max_chan = max(max(rgb.x, rgb.y), rgb.z);
+  let min_chan = min(min(rgb.x, rgb.y), rgb.z);
+  let saturation = select(clamp((max_chan - min_chan) / max_chan, 0.0, 1.0), 0.0, max_chan <= 0.0);
+  return clamp(luma_weight * (0.7 + 0.3 * (1.0 - saturation)), 0.0, 1.0);
+}
+
 fn target_rgb_or_center(x: u32, y: u32, center: vec3<f32>, has_alpha: bool) -> vec3<f32> {
   let pixel = target_pixels[pixel_offset(x, y)];
   if (has_alpha && unpack_a(pixel) == 0u) {
@@ -153,12 +161,12 @@ fn color_error(tr: f32, tg: f32, tb: f32, cr: u32, cg: u32, cb: u32, color: vec4
   return (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
 }
 
-fn weighted_delta(old_error: f32, new_error: f32, detail_weight: f32) -> f32 {
+fn weighted_delta(old_error: f32, new_error: f32, detail_weight: f32, ink_weight: f32) -> f32 {
   let delta = old_error - new_error;
   if (delta < 0.0) {
     let threshold = max(params.scoring.y, 1.0);
     let protection = clamp(1.0 - old_error / threshold, 0.0, 1.0);
-    let edge_protection = clamp(detail_weight, 0.0, 1.0);
+    let edge_protection = clamp(detail_weight, 0.0, 1.0) * clamp(ink_weight, 0.0, 1.0);
     let penalty = 1.0 + (params.scoring.x - 1.0) * protection * (1.0 + edge_protection);
     return delta * penalty;
   }
@@ -395,31 +403,32 @@ fn main(
     let cbf = f32(cb);
     let old_px_error = (tr - crf) * (tr - crf) + (tg - cgf) * (tg - cgf) + (tb - cbf) * (tb - cbf);
     let detail_weight = target_detail_weight(x, y, target_px, has_alpha);
+    let ink_weight = ink_protection_weight(vec3<f32>(tr, tg, tb));
     let detail_multiplier = residual_detail_multiplier_for_weight(detail_weight, old_px_error);
 
     if (shared_counts.z > 0u) {
-      improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]), detail_weight);
+      improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 1u) {
-      improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]), detail_weight);
+      improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 2u) {
-      improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]), detail_weight);
+      improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 3u) {
-      improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]), detail_weight);
+      improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 4u) {
-      improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]), detail_weight);
+      improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 5u) {
-      improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]), detail_weight);
+      improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 6u) {
-      improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]), detail_weight);
+      improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]), detail_weight, ink_weight);
     }
     if (shared_counts.z > 7u) {
-      improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]), detail_weight);
+      improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]), detail_weight, ink_weight);
     }
   }
 
