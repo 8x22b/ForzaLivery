@@ -57,6 +57,20 @@ impl ShapeRecord {
                 half_thickness: extract_f64(shape, "half_thickness")?,
                 angle: extract_f64(shape, "angle")?,
             }),
+            Some(ShapeKind::GradientSquare) => Ok(Self::GradientSquare {
+                x: extract_f64(shape, "x")?,
+                y: extract_f64(shape, "y")?,
+                hw: extract_f64(shape, "hw")?,
+                hh: extract_f64(shape, "hh")?,
+                angle: extract_f64(shape, "angle")?,
+            }),
+            Some(ShapeKind::GradientTriangle) => Ok(Self::GradientTriangle {
+                x: extract_f64(shape, "x")?,
+                y: extract_f64(shape, "y")?,
+                hw: extract_f64(shape, "hw")?,
+                hh: extract_f64(shape, "hh")?,
+                angle: extract_f64(shape, "angle")?,
+            }),
             None => Err(PyValueError::new_err(format!(
                 "unsupported shape type: {type_name}"
             ))),
@@ -155,6 +169,26 @@ impl ShapeRecord {
                 dict.set_item("y", round3(*y))?;
                 dict.set_item("hw", round3(*half_len))?;
                 dict.set_item("hh", round3(*half_thickness))?;
+                dict.set_item("angle", round3(*angle))?;
+            }
+            Self::GradientSquare {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            }
+            | Self::GradientTriangle {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => {
+                dict.set_item("x", round3(*x))?;
+                dict.set_item("y", round3(*y))?;
+                dict.set_item("hw", round3(*hw))?;
+                dict.set_item("hh", round3(*hh))?;
                 dict.set_item("angle", round3(*angle))?;
             }
         }

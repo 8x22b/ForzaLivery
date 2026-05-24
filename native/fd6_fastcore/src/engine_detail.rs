@@ -144,8 +144,10 @@ pub(crate) fn detail_line_angle_degrees(
         (y + 1).min(height - 1),
         Some(center_rgb),
     );
-    let horizontal_line_score = rgb_distance_sq(center_rgb, up_rgb) + rgb_distance_sq(center_rgb, down_rgb);
-    let vertical_line_score = rgb_distance_sq(center_rgb, left_rgb) + rgb_distance_sq(center_rgb, right_rgb);
+    let horizontal_line_score =
+        rgb_distance_sq(center_rgb, up_rgb) + rgb_distance_sq(center_rgb, down_rgb);
+    let vertical_line_score =
+        rgb_distance_sq(center_rgb, left_rgb) + rgb_distance_sq(center_rgb, right_rgb);
     if horizontal_line_score > vertical_line_score * 1.15 && horizontal_line_score.sqrt() >= 12.0 {
         return Some(0.0);
     }

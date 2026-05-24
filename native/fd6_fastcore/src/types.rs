@@ -11,6 +11,8 @@ pub enum ShapeKind {
     RotatedRectangle,
     Triangle,
     Line,
+    GradientSquare,
+    GradientTriangle,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +78,20 @@ pub enum ShapeRecord {
         half_thickness: f64,
         angle: f64,
     },
+    GradientSquare {
+        x: f64,
+        y: f64,
+        hw: f64,
+        hh: f64,
+        angle: f64,
+    },
+    GradientTriangle {
+        x: f64,
+        y: f64,
+        hw: f64,
+        hh: f64,
+        angle: f64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +121,8 @@ impl ShapeKind {
             "rotated_rectangle" => Some(Self::RotatedRectangle),
             "triangle" => Some(Self::Triangle),
             "line" => Some(Self::Line),
+            "gradient_square" => Some(Self::GradientSquare),
+            "gradient_triangle" => Some(Self::GradientTriangle),
             _ => None,
         }
     }
@@ -118,6 +136,8 @@ impl ShapeKind {
             Self::RotatedRectangle => "rotated_rectangle",
             Self::Triangle => "triangle",
             Self::Line => "line",
+            Self::GradientSquare => "gradient_square",
+            Self::GradientTriangle => "gradient_triangle",
         }
     }
 }
@@ -157,6 +177,8 @@ impl ShapeRecord {
             Self::RotatedRectangle { .. } => ShapeKind::RotatedRectangle,
             Self::Triangle { .. } => ShapeKind::Triangle,
             Self::Line { .. } => ShapeKind::Line,
+            Self::GradientSquare { .. } => ShapeKind::GradientSquare,
+            Self::GradientTriangle { .. } => ShapeKind::GradientTriangle,
         }
     }
 
@@ -216,6 +238,31 @@ impl ShapeRecord {
                 ..
             } => {
                 let radius = (half_len * half_len + half_thickness * half_thickness).sqrt();
+                clip_bbox(
+                    x - radius,
+                    y - radius,
+                    x + radius + 1.0,
+                    y + radius + 1.0,
+                    width,
+                    height,
+                )
+            }
+            Self::GradientSquare {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            }
+            | Self::GradientTriangle {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => {
+                let _ = angle;
+                let radius = (*hw * *hw + *hh * *hh).sqrt();
                 clip_bbox(
                     x - radius,
                     y - radius,
@@ -302,6 +349,20 @@ impl ShapeRecord {
                     angle: rng.gen_range(0.0..180.0),
                 }
             }
+            ShapeKind::GradientSquare => Self::GradientSquare {
+                x: fx,
+                y: fy,
+                hw: rng.gen_range(1.0..=max_w),
+                hh: rng.gen_range(1.0..=max_h),
+                angle: rng.gen_range(0.0..180.0),
+            },
+            ShapeKind::GradientTriangle => Self::GradientTriangle {
+                x: fx,
+                y: fy,
+                hw: rng.gen_range(1.0..=max_w),
+                hh: rng.gen_range(1.0..=max_h),
+                angle: rng.gen_range(0.0..180.0),
+            },
         }
     }
 
@@ -517,6 +578,78 @@ impl ShapeRecord {
                     half_thickness: *half_thickness,
                     angle: (angle + gaussian(rng, angle_sigma)).rem_euclid(180.0),
                 },
+            },
+            Self::GradientSquare {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            }
+            | Self::GradientTriangle {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => match rng.gen_range(0..3) {
+                0 => {
+                    if matches!(self, Self::GradientSquare { .. }) {
+                        Self::GradientSquare {
+                            x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                            y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
+                            hw: *hw,
+                            hh: *hh,
+                            angle: *angle,
+                        }
+                    } else {
+                        Self::GradientTriangle {
+                            x: clamp_f64(x + gaussian(rng, move_sigma), 0.0, width as f64 - 1.0),
+                            y: clamp_f64(y + gaussian(rng, move_sigma), 0.0, height as f64 - 1.0),
+                            hw: *hw,
+                            hh: *hh,
+                            angle: *angle,
+                        }
+                    }
+                }
+                1 => {
+                    if matches!(self, Self::GradientSquare { .. }) {
+                        Self::GradientSquare {
+                            x: *x,
+                            y: *y,
+                            hw: clamp_f64(hw + gaussian(rng, size_sigma), 1.0, width as f64),
+                            hh: clamp_f64(hh + gaussian(rng, size_sigma), 1.0, height as f64),
+                            angle: *angle,
+                        }
+                    } else {
+                        Self::GradientTriangle {
+                            x: *x,
+                            y: *y,
+                            hw: clamp_f64(hw + gaussian(rng, size_sigma), 1.0, width as f64),
+                            hh: clamp_f64(hh + gaussian(rng, size_sigma), 1.0, height as f64),
+                            angle: *angle,
+                        }
+                    }
+                }
+                _ => {
+                    if matches!(self, Self::GradientSquare { .. }) {
+                        Self::GradientSquare {
+                            x: *x,
+                            y: *y,
+                            hw: *hw,
+                            hh: *hh,
+                            angle: (angle + gaussian(rng, angle_sigma)).rem_euclid(180.0),
+                        }
+                    } else {
+                        Self::GradientTriangle {
+                            x: *x,
+                            y: *y,
+                            hw: *hw,
+                            hh: *hh,
+                            angle: (angle + gaussian(rng, angle_sigma)).rem_euclid(180.0),
+                        }
+                    }
+                }
             },
         }
     }

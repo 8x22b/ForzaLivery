@@ -1,9 +1,11 @@
 use crate::engine::{FastCoreEngine, STICKER_OVERLAP_MIN};
-use crate::engine_detail::{detail_multiplier, detail_multiplier_for_weight, ink_protection_weight};
+use crate::engine_detail::{
+    detail_multiplier, detail_multiplier_for_weight, ink_protection_weight,
+};
 use crate::engine_math::{
     blend_channel, channel_sq, clamp_byte, pack_rgb, pixel_index, pixel_sq_error, span_pixel_count,
 };
-use crate::geometry::rasterize_shape;
+use crate::geometry::{rasterize_shape, shape_local_alpha};
 use crate::search_options::{overpaint_multiplier, SearchOptions};
 use crate::types::{EvaluatedCandidate, ShapeRecord, Span};
 
@@ -74,10 +76,14 @@ impl FastCoreEngine {
             return None;
         }
         let (color, improvement) = match forced_color {
-            Some(color) => (color, self.improvement_for_color(&spans, color)),
-            None => {
-                self.best_color_for_spans(&spans, alpha_values, overpaint_penalty, detail_boost)
-            }
+            Some(color) => (color, self.improvement_for_color(&shape, &spans, color)),
+            None => self.best_color_for_spans(
+                &shape,
+                &spans,
+                alpha_values,
+                overpaint_penalty,
+                detail_boost,
+            ),
         };
         Some(EvaluatedCandidate {
             shape,
@@ -91,17 +97,34 @@ impl FastCoreEngine {
 
     fn best_color_for_spans(
         &self,
+        shape: &ShapeRecord,
         spans: &[Span],
         alpha_values: &[u8],
         overpaint_penalty: f64,
         detail_boost: f64,
     ) -> ([u8; 4], f64) {
+        if shape_uses_local_alpha(shape) {
+            let color = self.compute_optimal_gradient_color(shape, spans, detail_boost);
+            let improvement = self.weighted_improvement_for_color(
+                shape,
+                spans,
+                color,
+                overpaint_penalty,
+                detail_boost,
+            );
+            return (color, improvement);
+        }
         let mut best_color = [0, 0, 0, 128];
         let mut best_improvement = f64::NEG_INFINITY;
         for alpha in alpha_values.iter().copied().filter(|value| *value > 0) {
             let color = self.compute_optimal_color(spans, alpha, detail_boost);
-            let improvement =
-                self.weighted_improvement_for_color(spans, color, overpaint_penalty, detail_boost);
+            let improvement = self.weighted_improvement_for_color(
+                shape,
+                spans,
+                color,
+                overpaint_penalty,
+                detail_boost,
+            );
             if improvement > best_improvement {
                 best_color = color;
                 best_improvement = improvement;
@@ -111,8 +134,13 @@ impl FastCoreEngine {
             (best_color, best_improvement)
         } else {
             let color = self.compute_optimal_color(spans, 128, detail_boost);
-            let improvement =
-                self.weighted_improvement_for_color(spans, color, overpaint_penalty, detail_boost);
+            let improvement = self.weighted_improvement_for_color(
+                shape,
+                spans,
+                color,
+                overpaint_penalty,
+                detail_boost,
+            );
             (color, improvement)
         }
     }
@@ -159,12 +187,58 @@ impl FastCoreEngine {
         ]
     }
 
-    fn improvement_for_color(&self, spans: &[Span], color: [u8; 4]) -> f64 {
-        self.weighted_improvement_for_color(spans, color, 1.0, 0.0)
+    fn compute_optimal_gradient_color(
+        &self,
+        shape: &ShapeRecord,
+        spans: &[Span],
+        detail_boost: f64,
+    ) -> [u8; 4] {
+        let mut rsum = 0.0;
+        let mut gsum = 0.0;
+        let mut bsum = 0.0;
+        let mut count = 0.0;
+        for span in spans {
+            for x in span.x1..=span.x2 {
+                if !self.pixel_is_effective(x, span.y) {
+                    continue;
+                }
+                let local_alpha = f64::from(shape_local_alpha(shape, x, span.y)) / 255.0;
+                if local_alpha <= 0.0 {
+                    continue;
+                }
+                let idx = pixel_index(self.width, x, span.y);
+                let old_sq = pixel_sq_error(&self.target, &self.canvas, idx);
+                let weight = detail_multiplier(
+                    &self.detail_weights,
+                    span.y * self.width + x,
+                    detail_boost,
+                    old_sq,
+                );
+                let weighted_alpha = weight * local_alpha;
+                rsum += weighted_alpha * self.target[idx] as f64;
+                gsum += weighted_alpha * self.target[idx + 1] as f64;
+                bsum += weighted_alpha * self.target[idx + 2] as f64;
+                count += weighted_alpha;
+            }
+        }
+        if count <= 1e-6 {
+            return [0, 0, 0, 255];
+        }
+        [
+            clamp_byte(rsum / count),
+            clamp_byte(gsum / count),
+            clamp_byte(bsum / count),
+            255,
+        ]
+    }
+
+    fn improvement_for_color(&self, shape: &ShapeRecord, spans: &[Span], color: [u8; 4]) -> f64 {
+        self.weighted_improvement_for_color(shape, spans, color, 1.0, 0.0)
     }
 
     fn weighted_improvement_for_color(
         &self,
+        shape: &ShapeRecord,
         spans: &[Span],
         color: [u8; 4],
         overpaint_penalty: f64,
@@ -178,12 +252,30 @@ impl FastCoreEngine {
                 }
                 let idx = pixel_index(self.width, x, span.y);
                 let old_sq = pixel_sq_error(&self.target, &self.canvas, idx);
-                let nr = blend_channel(self.canvas[idx], color[0], color[3]);
-                let ng = blend_channel(self.canvas[idx + 1], color[1], color[3]);
-                let nb = blend_channel(self.canvas[idx + 2], color[2], color[3]);
-                let new_sq = channel_sq(self.target[idx], nr)
-                    + channel_sq(self.target[idx + 1], ng)
-                    + channel_sq(self.target[idx + 2], nb);
+                let local_alpha = shape_local_alpha(shape, x, span.y);
+                let alpha = effective_alpha(color[3], local_alpha);
+                if alpha == 0 {
+                    continue;
+                }
+                let new_sq = if local_alpha == 255 {
+                    let nr = blend_channel(self.canvas[idx], color[0], alpha);
+                    let ng = blend_channel(self.canvas[idx + 1], color[1], alpha);
+                    let nb = blend_channel(self.canvas[idx + 2], color[2], alpha);
+                    channel_sq(self.target[idx], nr)
+                        + channel_sq(self.target[idx + 1], ng)
+                        + channel_sq(self.target[idx + 2], nb)
+                } else {
+                    gradient_pixel_error(
+                        self.target[idx] as f64,
+                        self.target[idx + 1] as f64,
+                        self.target[idx + 2] as f64,
+                        self.canvas[idx] as f64,
+                        self.canvas[idx + 1] as f64,
+                        self.canvas[idx + 2] as f64,
+                        color,
+                        local_alpha,
+                    )
+                };
                 let target_rgb = [
                     self.target[idx] as f64,
                     self.target[idx + 1] as f64,
@@ -211,11 +303,29 @@ impl FastCoreEngine {
                     continue;
                 }
                 let idx = pixel_index(self.width, x, span.y);
-                let nr = blend_channel(self.canvas[idx], candidate.color[0], candidate.color[3]);
-                let ng =
-                    blend_channel(self.canvas[idx + 1], candidate.color[1], candidate.color[3]);
-                let nb =
-                    blend_channel(self.canvas[idx + 2], candidate.color[2], candidate.color[3]);
+                let local_alpha = shape_local_alpha(&candidate.shape, x, span.y);
+                let alpha = effective_alpha(candidate.color[3], local_alpha);
+                if alpha == 0 {
+                    continue;
+                }
+                let nr = blend_channel_for_shape(
+                    self.canvas[idx],
+                    candidate.color[0],
+                    candidate.color[3],
+                    local_alpha,
+                );
+                let ng = blend_channel_for_shape(
+                    self.canvas[idx + 1],
+                    candidate.color[1],
+                    candidate.color[3],
+                    local_alpha,
+                );
+                let nb = blend_channel_for_shape(
+                    self.canvas[idx + 2],
+                    candidate.color[2],
+                    candidate.color[3],
+                    local_alpha,
+                );
                 self.canvas[idx] = nr;
                 self.canvas[idx + 1] = ng;
                 self.canvas[idx + 2] = nb;
@@ -250,4 +360,43 @@ impl FastCoreEngine {
     pub(crate) fn rms_after(&self, improvement: f64) -> f64 {
         ((self.error_sq - improvement).max(0.0) / self.norm.max(1.0)).sqrt()
     }
+}
+
+fn shape_uses_local_alpha(shape: &ShapeRecord) -> bool {
+    matches!(
+        shape,
+        ShapeRecord::GradientSquare { .. } | ShapeRecord::GradientTriangle { .. }
+    )
+}
+
+fn effective_alpha(base_alpha: u8, local_alpha: u8) -> u8 {
+    (((u16::from(base_alpha) * u16::from(local_alpha)) + 127) / 255) as u8
+}
+
+fn blend_channel_for_shape(current: u8, source: u8, base_alpha: u8, local_alpha: u8) -> u8 {
+    if local_alpha == 255 {
+        return blend_channel(current, source, base_alpha);
+    }
+    let weight = (f64::from(base_alpha) / 255.0) * (f64::from(local_alpha) / 255.0);
+    (weight * source as f64 + (1.0 - weight) * current as f64).clamp(0.0, 255.0) as u8
+}
+
+fn gradient_pixel_error(
+    tr: f64,
+    tg: f64,
+    tb: f64,
+    cr: f64,
+    cg: f64,
+    cb: f64,
+    color: [u8; 4],
+    local_alpha: u8,
+) -> f64 {
+    let weight = (f64::from(color[3]) / 255.0) * (f64::from(local_alpha) / 255.0);
+    let nr = weight * f64::from(color[0]) + (1.0 - weight) * cr;
+    let ng = weight * f64::from(color[1]) + (1.0 - weight) * cg;
+    let nb = weight * f64::from(color[2]) + (1.0 - weight) * cb;
+    let dr = tr - nr;
+    let dg = tg - ng;
+    let db = tb - nb;
+    dr * dr + dg * dg + db * db
 }

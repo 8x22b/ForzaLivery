@@ -97,7 +97,8 @@ pub fn pack_rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 pub fn pack_rgb_pixels(bytes: &[u8]) -> Vec<u32> {
-    bytes.chunks_exact(3)
+    bytes
+        .chunks_exact(3)
         .map(|pixel| pack_rgb(pixel[0], pixel[1], pixel[2]))
         .collect()
 }

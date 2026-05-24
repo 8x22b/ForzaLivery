@@ -177,21 +177,21 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
   return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 }
 
-fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
+fn shape_local_alpha(shape: CandidateInput, px: u32, py: u32) -> u32 {
   let x = f32(px);
   let y = f32(py);
   switch shape.kind_data.x {
     case 0u: {
       let dx = x - shape.params0.x;
       let dy = y - shape.params0.y;
-      return dx * dx + dy * dy <= shape.params1.x;
+      return select(0u, 255u, dx * dx + dy * dy <= shape.params1.x);
     }
     case 1u: {
       let dx = x - shape.params0.x;
       let dy = y - shape.params0.y;
       let xr = dx * shape.params1.x;
       let yr = dy * shape.params1.y;
-      return xr * xr + yr * yr <= 1.0;
+      return select(0u, 255u, xr * xr + yr * yr <= 1.0);
     }
     case 2u: {
       let dx = x - shape.params0.x;
@@ -202,10 +202,10 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
       let yr = -sin_a * dx + cos_a * dy;
       let nx = xr * shape.params1.z;
       let ny = yr * shape.params1.w;
-      return nx * nx + ny * ny <= 1.0;
+      return select(0u, 255u, nx * nx + ny * ny <= 1.0);
     }
     case 3u: {
-      return true;
+      return 255u;
     }
     case 4u: {
       let dx = x - shape.params0.x;
@@ -214,7 +214,7 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
       let sin_a = shape.params1.y;
       let xr = cos_a * dx + sin_a * dy;
       let yr = -sin_a * dx + cos_a * dy;
-      return abs(xr) <= shape.params0.z && abs(yr) <= shape.params0.w;
+      return select(0u, 255u, abs(xr) <= shape.params0.z && abs(yr) <= shape.params0.w);
     }
     case 5u: {
       let d1 = edge(shape.params0.x, shape.params0.y, shape.params0.z, shape.params0.w, x, y);
@@ -222,7 +222,7 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
       let d3 = edge(shape.params1.x, shape.params1.y, shape.params0.x, shape.params0.y, x, y);
       let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
       let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-      return !(has_neg && has_pos);
+      return select(0u, 255u, !(has_neg && has_pos));
     }
     case 6u: {
       let dx = x - shape.params0.x;
@@ -231,12 +231,63 @@ fn inside_shape(shape: CandidateInput, px: u32, py: u32) -> bool {
       let sin_a = shape.params1.y;
       let xr = cos_a * dx + sin_a * dy;
       let yr = -sin_a * dx + cos_a * dy;
-      return abs(xr) <= shape.params0.z && abs(yr) <= shape.params0.w;
+      return select(0u, 255u, abs(xr) <= shape.params0.z && abs(yr) <= shape.params0.w);
+    }
+    case 7u: {
+      let dx = x - shape.params0.x;
+      let dy = y - shape.params0.y;
+      let cos_a = shape.params1.x;
+      let sin_a = shape.params1.y;
+      let xr = cos_a * dx + sin_a * dy;
+      let yr = -sin_a * dx + cos_a * dy;
+      if (abs(xr) > shape.params0.z || abs(yr) > shape.params0.w) {
+        return 0u;
+      }
+      let alpha = 1.0 - clamp((yr + shape.params0.w) / max(2.0 * shape.params0.w, 0.000001), 0.0, 1.0);
+      return u32(round(alpha * 255.0));
+    }
+    case 8u: {
+      let dx = x - shape.params0.x;
+      let dy = y - shape.params0.y;
+      let cos_a = shape.params1.x;
+      let sin_a = shape.params1.y;
+      let xr = cos_a * dx + sin_a * dy;
+      let yr = -sin_a * dx + cos_a * dy;
+      if (xr < -shape.params0.z || xr > shape.params0.z) {
+        return 0u;
+      }
+      let span = clamp((xr + shape.params0.z) / max(2.0 * shape.params0.z, 0.000001), 0.0, 1.0);
+      let half_height = shape.params0.w * (1.0 - span);
+      if (abs(yr) > half_height) {
+        return 0u;
+      }
+      return u32(round(span * 255.0));
     }
     default: {
-      return false;
+      return 0u;
     }
   }
+}
+
+fn is_gradient_shape(shape: CandidateInput) -> bool {
+  return shape.kind_data.x >= 7u && shape.kind_data.x <= 8u;
+}
+
+fn color_error_with_alpha(
+  tr: f32,
+  tg: f32,
+  tb: f32,
+  cr: u32,
+  cg: u32,
+  cb: u32,
+  color: vec4<u32>,
+  alpha: u32,
+) -> f32 {
+  let weight = f32(alpha) / 255.0;
+  let nr = weight * f32(color.x) + (1.0 - weight) * f32(cr);
+  let ng = weight * f32(color.y) + (1.0 - weight) * f32(cg);
+  let nb = weight * f32(color.z) + (1.0 - weight) * f32(cb);
+  return (tr - nr) * (tr - nr) + (tg - ng) * (tg - ng) + (tb - nb) * (tb - nb);
 }
 
 fn pixel_offset(x: u32, y: u32) -> u32 {
@@ -269,15 +320,18 @@ fn main(
   var canvas_gsum = 0.0;
   var canvas_bsum = 0.0;
   var color_weight = 0.0;
+  var gradient_denom = 0.0;
   var old_error = 0.0;
   var body_count = 0u;
   var effective_count = 0u;
   let has_alpha = params.dims.w == 1u;
+  let gradient_shape = is_gradient_shape(shape);
 
   for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
     let x = shape.bbox.x + (pixel % bbox_width);
     let y = shape.bbox.y + (pixel / bbox_width);
-    if (!inside_shape(shape, x, y)) {
+    let local_alpha = shape_local_alpha(shape, x, y);
+    if (local_alpha == 0u) {
       continue;
     }
     body_count = body_count + 1u;
@@ -297,13 +351,22 @@ fn main(
     old_error = old_error + old_px_error;
     let detail_weight = target_detail_weight(x, y, target_px, has_alpha);
     let detail_multiplier = residual_detail_multiplier_for_weight(detail_weight, old_px_error);
-    target_rsum = target_rsum + tr * detail_multiplier;
-    target_gsum = target_gsum + tg * detail_multiplier;
-    target_bsum = target_bsum + tb * detail_multiplier;
-    canvas_rsum = canvas_rsum + cr * detail_multiplier;
-    canvas_gsum = canvas_gsum + cg * detail_multiplier;
-    canvas_bsum = canvas_bsum + cb * detail_multiplier;
-    color_weight = color_weight + detail_multiplier;
+    if (gradient_shape) {
+      let alpha_f = f32(local_alpha) / 255.0;
+      let weighted_alpha = detail_multiplier * alpha_f;
+      target_rsum = target_rsum + tr * weighted_alpha;
+      target_gsum = target_gsum + tg * weighted_alpha;
+      target_bsum = target_bsum + tb * weighted_alpha;
+      gradient_denom = gradient_denom + weighted_alpha;
+    } else {
+      target_rsum = target_rsum + tr * detail_multiplier;
+      target_gsum = target_gsum + tg * detail_multiplier;
+      target_bsum = target_bsum + tb * detail_multiplier;
+      canvas_rsum = canvas_rsum + cr * detail_multiplier;
+      canvas_gsum = canvas_gsum + cg * detail_multiplier;
+      canvas_bsum = canvas_bsum + cb * detail_multiplier;
+      color_weight = color_weight + detail_multiplier;
+    }
     effective_count = effective_count + 1u;
   }
 
@@ -313,7 +376,7 @@ fn main(
   partial_canvas_rsum[lane] = canvas_rsum;
   partial_canvas_gsum[lane] = canvas_gsum;
   partial_canvas_bsum[lane] = canvas_bsum;
-  partial_color_weight[lane] = color_weight;
+  partial_color_weight[lane] = select(color_weight, gradient_denom, gradient_shape);
   partial_old_error[lane] = old_error;
   partial_body_count[lane] = body_count;
   partial_effective_count[lane] = effective_count;
@@ -353,23 +416,37 @@ fn main(
       shared_old_error = 0.0;
       results[candidate_index] = invalid_result();
     } else {
-      let count_f = max(partial_color_weight[0], 1.0);
-      for (var ai = 0u; ai < MAX_ALPHA_VALUES; ai = ai + 1u) {
-        if (ai < alpha_count) {
-          let alpha = clamp(alpha_value(ai), 1u, 255u);
-          let alpha_f = f32(alpha) / 255.0;
-          let inv_alpha = 1.0 - alpha_f;
-          shared_colors[ai] = vec4<u32>(
-            u32(clamp((partial_target_rsum[0] - inv_alpha * partial_canvas_rsum[0]) / alpha_f / count_f, 0.0, 255.0)),
-            u32(clamp((partial_target_gsum[0] - inv_alpha * partial_canvas_gsum[0]) / alpha_f / count_f, 0.0, 255.0)),
-            u32(clamp((partial_target_bsum[0] - inv_alpha * partial_canvas_bsum[0]) / alpha_f / count_f, 0.0, 255.0)),
-            alpha,
-          );
-        } else {
+      if (gradient_shape) {
+        let denom = max(partial_color_weight[0], 0.000001);
+        shared_colors[0] = vec4<u32>(
+          u32(clamp(partial_target_rsum[0] / denom, 0.0, 255.0)),
+          u32(clamp(partial_target_gsum[0] / denom, 0.0, 255.0)),
+          u32(clamp(partial_target_bsum[0] / denom, 0.0, 255.0)),
+          255u,
+        );
+        for (var ai = 1u; ai < MAX_ALPHA_VALUES; ai = ai + 1u) {
           shared_colors[ai] = vec4<u32>(0u);
         }
+        shared_counts = vec4<u32>(total_effective, total_body, 1u, 0u);
+      } else {
+        let count_f = max(partial_color_weight[0], 1.0);
+        for (var ai = 0u; ai < MAX_ALPHA_VALUES; ai = ai + 1u) {
+          if (ai < alpha_count) {
+            let alpha = clamp(alpha_value(ai), 1u, 255u);
+            let alpha_f = f32(alpha) / 255.0;
+            let inv_alpha = 1.0 - alpha_f;
+            shared_colors[ai] = vec4<u32>(
+              u32(clamp((partial_target_rsum[0] - inv_alpha * partial_canvas_rsum[0]) / alpha_f / count_f, 0.0, 255.0)),
+              u32(clamp((partial_target_gsum[0] - inv_alpha * partial_canvas_gsum[0]) / alpha_f / count_f, 0.0, 255.0)),
+              u32(clamp((partial_target_bsum[0] - inv_alpha * partial_canvas_bsum[0]) / alpha_f / count_f, 0.0, 255.0)),
+              alpha,
+            );
+          } else {
+            shared_colors[ai] = vec4<u32>(0u);
+          }
+        }
+        shared_counts = vec4<u32>(total_effective, total_body, alpha_count, 0u);
       }
-      shared_counts = vec4<u32>(total_effective, total_body, alpha_count, 0u);
       shared_old_error = partial_old_error[0];
     }
   }
@@ -383,7 +460,8 @@ fn main(
   for (var pixel = lane; pixel < bbox_area; pixel = pixel + WORKGROUP_SIZE) {
     let x = shape.bbox.x + (pixel % bbox_width);
     let y = shape.bbox.y + (pixel / bbox_width);
-    if (!inside_shape(shape, x, y)) {
+    let local_alpha = shape_local_alpha(shape, x, y);
+    if (local_alpha == 0u) {
       continue;
     }
     let offset = pixel_offset(x, y);
@@ -406,29 +484,38 @@ fn main(
     let ink_weight = ink_protection_weight(vec3<f32>(tr, tg, tb));
     let detail_multiplier = residual_detail_multiplier_for_weight(detail_weight, old_px_error);
 
-    if (shared_counts.z > 0u) {
-      improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 1u) {
-      improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 2u) {
-      improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 3u) {
-      improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 4u) {
-      improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 5u) {
-      improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 6u) {
-      improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]), detail_weight, ink_weight);
-    }
-    if (shared_counts.z > 7u) {
-      improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]), detail_weight, ink_weight);
+    if (gradient_shape) {
+      improvement0.x = improvement0.x + detail_multiplier * weighted_delta(
+        old_px_error,
+        color_error_with_alpha(tr, tg, tb, cr, cg, cb, shared_colors[0], local_alpha),
+        detail_weight,
+        ink_weight,
+      );
+    } else {
+      if (shared_counts.z > 0u) {
+        improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 1u) {
+        improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 2u) {
+        improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 3u) {
+        improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 4u) {
+        improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 5u) {
+        improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 6u) {
+        improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]), detail_weight, ink_weight);
+      }
+      if (shared_counts.z > 7u) {
+        improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]), detail_weight, ink_weight);
+      }
     }
   }
 

@@ -19,6 +19,8 @@ SHAPE_TYPE_CHOICES = [
     ("rectangle", "Rectangle"),
     ("rotated_rectangle", "Rotated Rectangle"),
     ("line", "Thin Line (rectangle)"),
+    ("gradient_square", "Gradient Square (Forza)"),
+    ("gradient_triangle", "Gradient Triangle (Forza)"),
 ]
 
 BACKEND_CHOICES = [

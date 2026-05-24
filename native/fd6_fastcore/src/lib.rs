@@ -32,9 +32,7 @@ fn find_livery_count_hits(
     // A valid CLiveryGroup starts on an 8-byte boundary. The count field is at
     // group + count_offset, so only one byte offset out of every eight can be
     // a real hit. Filtering here avoids Python regex scans and most false hits.
-    let start = count_offset
-        .wrapping_sub(region_base)
-        .wrapping_rem(8) as usize;
+    let start = count_offset.wrapping_sub(region_base).wrapping_rem(8) as usize;
     let mut hits = Vec::new();
     let mut pos = start;
     while pos + 1 < data.len() {

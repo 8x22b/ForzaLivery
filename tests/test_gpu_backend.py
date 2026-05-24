@@ -153,3 +153,36 @@ def test_gpu_backend_handles_variable_alpha_line_search() -> None:
     assert engine.shapes
     assert {shape.color[3] for shape in engine.shapes}.issubset({96, 255})
     assert {shape.type_name for shape in engine.shapes} == {"rotated_rectangle"}
+
+
+def test_gpu_backend_handles_gradient_shapes_generation() -> None:
+    target = np.full((40, 40, 3), 30, dtype=np.uint8)
+    target[8:32, 10:30] = np.linspace(
+        np.array([220, 220, 220], dtype=np.float32),
+        np.array([40, 40, 40], dtype=np.float32),
+        24,
+        dtype=np.float32,
+    )[:, None, :]
+    profile = Profile(
+        name="gpu-gradients",
+        compute_backend="gpu",
+        stop_at=4,
+        random_samples=24,
+        mutated_samples=8,
+        preview_every=4,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        alpha_values=[96, 160, 255],
+        shape_types=["gradient_square", "gradient_triangle"],
+    )
+
+    engine, done = _run_engine(profile, target=target)
+
+    assert engine.backend in {"cpu", "gpu"}
+    assert done.rms <= engine.start_rms
+    assert engine.shapes
+    assert {shape.color[3] for shape in engine.shapes} == {255}
+    assert {shape.type_name for shape in engine.shapes}.issubset(
+        {"gradient_square", "gradient_triangle"}
+    )

@@ -10,6 +10,8 @@ from fd6.shapegen.scoring import precompute_canvas_error, score_shape
 from fd6.shapegen.shapes import (
     Circle,
     Ellipse,
+    GradientSquare,
+    GradientTriangle,
     Rectangle,
     RotatedEllipse,
     RotatedRectangle,
@@ -56,6 +58,8 @@ def _make_core(target: np.ndarray, alpha_mask: np.ndarray | None = None):
         Rectangle(color=(0, 0, 0, 128), x=18.0, y=18.0, hw=6.0, hh=4.0),
         RotatedRectangle(color=(0, 0, 0, 128), x=30.0, y=26.0, hw=7.0, hh=3.0, angle=25.0),
         Triangle(color=(0, 0, 0, 128), x1=10.0, y1=12.0, x2=22.0, y2=14.0, x3=16.0, y3=28.0),
+        GradientSquare(color=(0, 0, 0, 255), x=20.0, y=24.0, hw=8.0, hh=7.0, angle=15.0),
+        GradientTriangle(color=(0, 0, 0, 255), x=24.0, y=20.0, hw=9.0, hh=6.0, angle=35.0),
     ],
 )
 def test_fastcore_matches_legacy_scoring(shape):

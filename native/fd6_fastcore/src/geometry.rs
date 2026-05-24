@@ -77,12 +77,74 @@ pub fn rasterize_shape(shape: &ShapeRecord, width: usize, height: usize) -> (Vec
             let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
             !(has_neg && has_pos)
         }),
+        ShapeRecord::GradientSquare {
+            x,
+            y,
+            hw,
+            hh,
+            angle,
+        } => rasterize_bbox(bbox, |px, py| {
+            let (xr, yr) = rotated_coords(*x, *y, *angle, px as f64, py as f64);
+            xr.abs() <= *hw && yr.abs() <= *hh
+        }),
+        ShapeRecord::GradientTriangle {
+            x,
+            y,
+            hw,
+            hh,
+            angle,
+        } => rasterize_bbox(bbox, |px, py| {
+            let (xr, yr) = rotated_coords(*x, *y, *angle, px as f64, py as f64);
+            let span = ((xr + *hw) / (2.0 * hw.max(1e-6))).clamp(0.0, 1.0);
+            let half_height = *hh * (1.0 - span);
+            xr >= -*hw && xr <= *hw && yr.abs() <= half_height
+        }),
     };
 
     if spans.is_empty() {
         return (Vec::new(), Bbox::empty());
     }
     (spans, bbox)
+}
+
+pub fn shape_local_alpha(shape: &ShapeRecord, x: usize, y: usize) -> u8 {
+    let px = x as f64;
+    let py = y as f64;
+    match shape {
+        ShapeRecord::GradientSquare {
+            x,
+            y,
+            hw,
+            hh,
+            angle,
+        } => {
+            let (xr, yr) = rotated_coords(*x, *y, *angle, px, py);
+            if xr.abs() > *hw || yr.abs() > *hh {
+                return 0;
+            }
+            let alpha = 1.0 - ((yr + *hh) / (2.0 * hh.max(1e-6))).clamp(0.0, 1.0);
+            (alpha * 255.0).round().clamp(0.0, 255.0) as u8
+        }
+        ShapeRecord::GradientTriangle {
+            x,
+            y,
+            hw,
+            hh,
+            angle,
+        } => {
+            let (xr, yr) = rotated_coords(*x, *y, *angle, px, py);
+            if xr < -*hw || xr > *hw {
+                return 0;
+            }
+            let span = ((xr + *hw) / (2.0 * hw.max(1e-6))).clamp(0.0, 1.0);
+            let half_height = *hh * (1.0 - span);
+            if yr.abs() > half_height {
+                return 0;
+            }
+            (span * 255.0).round().clamp(0.0, 255.0) as u8
+        }
+        _ => 255,
+    }
 }
 
 fn rasterize_circle(x: f64, y: f64, r: f64, bbox: Bbox, width: usize) -> Vec<Span> {
@@ -174,4 +236,15 @@ fn span_bounds(x0: f64, x1: f64, width: usize) -> Option<(usize, usize)> {
 
 fn edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
     (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+}
+
+fn rotated_coords(cx: f64, cy: f64, angle: f64, px: f64, py: f64) -> (f64, f64) {
+    let dx = px - cx;
+    let dy = py - cy;
+    let rad = angle.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let xr = cos_a * dx + sin_a * dy;
+    let yr = -sin_a * dx + cos_a * dy;
+    (xr, yr)
 }

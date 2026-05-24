@@ -473,6 +473,46 @@ impl GpuCandidate {
                 ],
                 meta: [5, 0, 0, 0],
             },
+            ShapeRecord::GradientSquare {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => {
+                let (sin_a, cos_a) = (*angle as f32).to_radians().sin_cos();
+                Self {
+                    params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
+                    params1: [cos_a, sin_a, 0.0, 0.0],
+                    bbox: [
+                        bbox.x0 as u32,
+                        bbox.y0 as u32,
+                        bbox.x1 as u32,
+                        bbox.y1 as u32,
+                    ],
+                    meta: [7, 0, 0, 0],
+                }
+            }
+            ShapeRecord::GradientTriangle {
+                x,
+                y,
+                hw,
+                hh,
+                angle,
+            } => {
+                let (sin_a, cos_a) = (*angle as f32).to_radians().sin_cos();
+                Self {
+                    params0: [*x as f32, *y as f32, *hw as f32, *hh as f32],
+                    params1: [cos_a, sin_a, 0.0, 0.0],
+                    bbox: [
+                        bbox.x0 as u32,
+                        bbox.y0 as u32,
+                        bbox.x1 as u32,
+                        bbox.y1 as u32,
+                    ],
+                    meta: [8, 0, 0, 0],
+                }
+            }
         }
     }
 }
@@ -667,5 +707,26 @@ mod tests {
         assert_eq!(candidate.meta[0], 6);
         approx_eq(candidate.params0[2], 12.0);
         approx_eq(candidate.params0[3], 1.5);
+    }
+
+    #[test]
+    fn gradient_triangle_candidate_uses_dedicated_gpu_path() {
+        let candidate = GpuCandidate::from_shape(
+            &ShapeRecord::GradientTriangle {
+                x: 10.0,
+                y: 11.0,
+                hw: 12.0,
+                hh: 6.0,
+                angle: 90.0,
+            },
+            64,
+            64,
+        );
+
+        assert_eq!(candidate.meta[0], 8);
+        approx_eq(candidate.params0[2], 12.0);
+        approx_eq(candidate.params0[3], 6.0);
+        approx_eq(candidate.params1[0], 0.0);
+        approx_eq(candidate.params1[1], 1.0);
     }
 }

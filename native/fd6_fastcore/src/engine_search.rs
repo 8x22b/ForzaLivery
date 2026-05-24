@@ -51,7 +51,8 @@ impl FastCoreEngine {
                 unresolved_detail_focus_chance,
                 effective_detail_boost,
             );
-            let kind_pool = if focus_mode == FocusMode::UnresolvedDetail && !detail_kinds.is_empty() {
+            let kind_pool = if focus_mode == FocusMode::UnresolvedDetail && !detail_kinds.is_empty()
+            {
                 &detail_kinds
             } else {
                 &kinds
