@@ -10,10 +10,21 @@ FORZA_SUPPORTED_SHAPE_TYPES = frozenset(
         "rotated_ellipse",
         "rectangle",
         "rotated_rectangle",
+        "gradient_square",
+        "gradient_triangle",
     }
 )
 
 FORZA_ELLIPSE_TYPES = frozenset({"circle", "ellipse", "rotated_ellipse"})
+FORZA_SHAPE_IDS = {
+    "circle": 102,
+    "ellipse": 102,
+    "rotated_ellipse": 102,
+    "rectangle": 101,
+    "rotated_rectangle": 101,
+    "gradient_square": 213,
+    "gradient_triangle": 221,
+}
 
 
 def normalize_forza_shape_dict(shape_dict: Mapping[str, object]) -> dict[str, object]:
@@ -39,6 +50,15 @@ def normalize_forza_shape_dict(shape_dict: Mapping[str, object]) -> dict[str, ob
 
 def is_forza_ellipse_shape(type_name: str) -> bool:
     return type_name in FORZA_ELLIPSE_TYPES
+
+
+def forza_shape_id(type_name: str, ellipse_shape_id: int, other_shape_id: int) -> int:
+    mapped_shape_id = FORZA_SHAPE_IDS.get(type_name)
+    if mapped_shape_id is not None:
+        return mapped_shape_id
+    if is_forza_ellipse_shape(type_name):
+        return ellipse_shape_id
+    return other_shape_id
 
 
 def transform_forza_position(

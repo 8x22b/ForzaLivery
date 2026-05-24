@@ -38,6 +38,7 @@ from pathlib import Path
 
 from fd6.inject import Injector, VinylGroupHandle, InjectResult
 from fd6.inject.export_shapes import (
+    forza_shape_id,
     is_forza_ellipse_shape,
     normalize_forza_shape_dict,
     transform_forza_position,
@@ -886,10 +887,12 @@ class FH6Injector(Injector):
                 self._proc.write(lptr + LAYER_COLOR_OFF, _pack_color(sd))
                 bytes_total += 4
 
-                # Shape ID: 102 for ellipse, 101 for other (per profile)
-                self._proc.write(lptr + LAYER_SHAPE_ID_OFF, bytes([
-                    self.profile.shape_id_ellipse if is_ellipse else self.profile.shape_id_other
-                ]))
+                shape_id = forza_shape_id(
+                    str(shape_type),
+                    ellipse_shape_id=self.profile.shape_id_ellipse,
+                    other_shape_id=self.profile.shape_id_other,
+                )
+                self._proc.write(lptr + LAYER_SHAPE_ID_OFF, bytes([shape_id]))
                 bytes_total += 1
 
                 # Mask: 0

@@ -8,6 +8,7 @@ import pytest
 from fd6.inject import VinylGroupHandle
 from fd6.inject.export_shapes import (
     FORZA_SUPPORTED_SHAPE_TYPES,
+    forza_shape_id,
     is_forza_ellipse_shape,
     normalize_forza_shape_dict,
     transform_forza_position,
@@ -69,6 +70,12 @@ def test_is_forza_ellipse_shape_matches_export_semantics() -> None:
     assert is_forza_ellipse_shape("rotated_rectangle") is False
 
 
+def test_forza_shape_id_maps_gradient_primitives() -> None:
+    assert forza_shape_id("gradient_square", ellipse_shape_id=102, other_shape_id=101) == 213
+    assert forza_shape_id("gradient_triangle", ellipse_shape_id=102, other_shape_id=101) == 221
+    assert forza_shape_id("rotated_rectangle", ellipse_shape_id=102, other_shape_id=101) == 101
+
+
 def test_inject_rejects_unsupported_triangle_before_writing(monkeypatch) -> None:
     injector = FH6Injector(pid=1234, profile=SimpleNamespace())
     proc = FakeWriterProcess()
@@ -123,3 +130,38 @@ def test_inject_writes_centered_position_and_scaled_geometry(monkeypatch) -> Non
     assert writes[LAYER_COLOR_OFF] == bytes([10, 20, 30, 255])
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([101])
     assert writes[LAYER_MASK_OFF] == bytes([0])
+
+
+def test_inject_writes_gradient_triangle_shape_id(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3000_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "gradient_triangle",
+                "x": 50.0,
+                "y": 50.0,
+                "hw": 8.0,
+                "hh": 8.0,
+                "angle": 0.0,
+                "color": [255, 255, 255, 255],
+            }
+        ],
+        handle,
+        image_size=(100, 100),
+        coord_scale=1.0,
+    )
+
+    assert result.success is True
+    writes = {addr - 0x3000_0000: data for addr, data in proc.writes}
+    assert writes[LAYER_SHAPE_ID_OFF] == bytes([221])

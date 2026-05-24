@@ -5,7 +5,7 @@ import pytest
 
 from fd6.io.json_schema import FD6Document, FD6_FORMAT, FD6_VERSION
 from fd6.io.exporter import save_json, load_json
-from fd6.shapegen.shapes import RotatedEllipse
+from fd6.shapegen.shapes import GradientSquare, RotatedEllipse
 
 
 def test_document_roundtrip(tmp_path: Path):
@@ -41,3 +41,20 @@ def test_unsupported_version_rejected(tmp_path: Path):
     bad.write_text(json.dumps({"format": FD6_FORMAT, "version": 999, "shapes": []}))
     with pytest.raises(ValueError):
         load_json(bad)
+
+
+def test_gradient_shape_roundtrip(tmp_path: Path):
+    shapes = [
+        GradientSquare(color=(255, 255, 255, 255), x=50.0, y=40.0, hw=12.0, hh=10.0, angle=90.0),
+    ]
+
+    doc = FD6Document.from_engine(
+        source_image="gradient.png", image_size=(128, 96), shapes=shapes, profile_name="forza-test"
+    )
+    out = save_json(doc, tmp_path / "gradient.json")
+
+    loaded = load_json(out)
+    materialized = loaded.materialize_shapes()
+
+    assert len(materialized) == 1
+    assert materialized[0].to_json() == shapes[0].to_json()
