@@ -291,8 +291,7 @@ def _primitive_bundle_cache_key(pid: int, profile: GameProfile) -> tuple[int, st
 def _merge_primitive_bundle_maps(*bundle_maps: dict[str, object]) -> dict[str, object]:
     merged: dict[str, object] = {}
     for bundle_map in bundle_maps:
-        for family, bundle in bundle_map.items():
-            merged.setdefault(family, bundle)
+        merged.update(bundle_map)
     return merged
 
 

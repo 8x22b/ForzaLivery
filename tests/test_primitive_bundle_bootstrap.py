@@ -73,6 +73,29 @@ def test_resolve_primitive_bundles_uses_process_cache(monkeypatch) -> None:
     assert resolved["ellipse"] == bundle
 
 
+def test_resolve_primitive_bundles_prefers_live_group_bundle_over_cache(monkeypatch) -> None:
+    pid = 4343
+    profile = default_profile()
+    cached_bundle = _ellipse_bundle(pointer_value=0x1111111111111111)
+    live_bundle = _ellipse_bundle(pointer_value=0x2222222222222222)
+    monkeypatch.setattr(
+        fh6_injector,
+        "_PRIMITIVE_BUNDLE_CACHE",
+        {(pid, profile.key): {"ellipse": cached_bundle}},
+    )
+
+    resolved = fh6_injector._resolve_primitive_bundles_for_inject(
+        SimpleNamespace(),
+        pid,
+        profile,
+        [],
+        {"ellipse": live_bundle},
+        ["rotated_ellipse"],
+    )
+
+    assert resolved["ellipse"] == live_bundle
+
+
 def test_resolve_primitive_bundles_uses_process_cache_for_gradient_square(monkeypatch) -> None:
     pid = 5252
     profile = default_profile()
@@ -115,6 +138,22 @@ def test_resolve_primitive_bundles_uses_process_cache_for_triangle(monkeypatch) 
     )
 
     assert resolved["triangle"] == bundle
+
+
+def test_cache_primitive_bundles_overwrites_older_family_snapshot(monkeypatch) -> None:
+    pid = 7373
+    profile = default_profile()
+    old_bundle = _triangle_bundle(pointer_value=0x0101010101010101)
+    new_bundle = _triangle_bundle(pointer_value=0x0202020202020202)
+    monkeypatch.setattr(
+        fh6_injector,
+        "_PRIMITIVE_BUNDLE_CACHE",
+        {(pid, profile.key): {"triangle": old_bundle}},
+    )
+
+    fh6_injector._cache_primitive_bundles(pid, profile, {"triangle": new_bundle})
+
+    assert fh6_injector._PRIMITIVE_BUNDLE_CACHE[(pid, profile.key)]["triangle"] == new_bundle
 
 
 def test_resolve_primitive_bundles_does_not_mutate_when_cache_missing(monkeypatch) -> None:
