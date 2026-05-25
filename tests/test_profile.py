@@ -98,10 +98,12 @@ def test_bundled_1500_quality_presets_load() -> None:
     assert 1.0 < presets["1500_anime_quality"].overpaint_penalty <= 2.0
     assert presets["1500_anime_quality"].edge_purity_penalty > 0.0
     assert presets["1500_anime_quality"].shape_types.count("line") >= 2
-    assert {"rotated_ellipse", "rotated_rectangle", "line", "triangle"}.issubset(
+    assert {"rotated_ellipse", "rotated_rectangle", "line"}.issubset(
         presets["1500_anime_quality"].shape_types
     )
+    assert "triangle" not in presets["1500_anime_quality"].shape_types
     assert "circle" not in presets["1500_anime_quality"].shape_types
     assert "ellipse" not in presets["1500_anime_quality"].shape_types
     assert "rotated_rectangle" in presets["1500_sharp_detail"].shape_types
-    assert "triangle" in presets["1500_logo_clean"].shape_types
+    assert "triangle" not in presets["1500_sharp_detail"].shape_types
+    assert "triangle" not in presets["1500_logo_clean"].shape_types
