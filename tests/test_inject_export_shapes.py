@@ -239,3 +239,50 @@ def test_inject_preserves_alpha_channel(monkeypatch) -> None:
     assert result.success is True
     writes = {addr - 0x3100_0000: data for addr, data in proc.writes}
     assert writes[LAYER_COLOR_OFF] == bytes([255, 255, 255, 128])
+
+
+def test_inject_writes_shapes_in_reverse_layer_order(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x4000_0000, 0x4000_0100]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "rotated_rectangle",
+                "x": 10.0,
+                "y": 10.0,
+                "hw": 4.0,
+                "hh": 2.0,
+                "angle": 0.0,
+                "color": [10, 20, 30, 40],
+            },
+            {
+                "type": "rotated_rectangle",
+                "x": 20.0,
+                "y": 20.0,
+                "hw": 5.0,
+                "hh": 3.0,
+                "angle": 15.0,
+                "color": [50, 60, 70, 80],
+            },
+        ],
+        handle,
+        image_size=(100, 100),
+        coord_scale=1.0,
+    )
+
+    assert result.success is True
+    color_writes = [(addr, data) for addr, data in proc.writes if addr in (0x4000_0000 + LAYER_COLOR_OFF, 0x4000_0100 + LAYER_COLOR_OFF)]
+    assert color_writes == [
+        (0x4000_0100 + LAYER_COLOR_OFF, bytes([10, 20, 30, 40])),
+        (0x4000_0000 + LAYER_COLOR_OFF, bytes([50, 60, 70, 80])),
+    ]

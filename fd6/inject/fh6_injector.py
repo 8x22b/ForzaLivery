@@ -849,11 +849,18 @@ class FH6Injector(Injector):
                          f"Load a larger template vinyl group."),
             )
 
+        # Forza renders lower-index layers in front of higher-index layers. FD6
+        # shape lists, previews, and JSON output are composited in append order,
+        # where later shapes sit on top. To preserve that visual stacking in-game,
+        # write the earliest FD6 shapes into the highest layer slots among the
+        # used range and the latest FD6 shapes into the lowest/frontmost slots.
+        write_layer_addrs = list(reversed(layer_addrs[:n]))
+
         written = 0
         bytes_total = 0
         skipped = 0
         for i, sd in enumerate(shape_dicts):
-            lptr = layer_addrs[i]
+            lptr = write_layer_addrs[i]
             # SAFETY: revalidate every pointer right before writing. If a layer
             # ever fails the 5/5 check (e.g., game freed/moved it, or scan picked
             # a near-miss), skip rather than writing through junk and crashing FH6.
