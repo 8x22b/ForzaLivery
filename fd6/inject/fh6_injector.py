@@ -45,6 +45,9 @@ from fd6.inject.export_shapes import (
 )
 from fd6.inject.game_profiles import GameProfile, default_profile
 from fd6.inject.primitive_bundles import (
+    bundle_family_for_shape_id,
+    bundle_pointer_value_from_layer,
+    candidate_shape_ids_for_families,
     capture_primitive_bundles_from_layers,
     missing_bundle_families_for_shapes,
     primitive_bundle_fields_for_shape_type,
@@ -106,6 +109,7 @@ LIVERY_FAST_MIN_REGION_SIZE = 1 * 1024 * 1024
 LIVERY_FAST_PRIORITY_START_INDEX = 140
 LIVERY_FAST_PRIORITY_END_INDEX = 320
 _LIVERY_GROUP_CACHE: dict[tuple[int, str], tuple[int, int, int]] = {}
+_PRIMITIVE_BUNDLE_CACHE: dict[tuple[int, str], dict[str, object]] = {}
 
 
 def patterns_are_populated() -> bool:
@@ -279,6 +283,122 @@ def _capture_group_primitive_bundles(proc: ProcessHandle, layer_addrs: list[int]
             continue
         layer_windows.append((layer_data[LAYER_SHAPE_ID_OFF], layer_data))
     return capture_primitive_bundles_from_layers(layer_windows)
+
+
+def _primitive_bundle_cache_key(pid: int, profile: GameProfile) -> tuple[int, str]:
+    profile_key = getattr(profile, "key", profile.__class__.__name__)
+    return pid, str(profile_key)
+
+
+def _merge_primitive_bundle_maps(*bundle_maps: dict[str, object]) -> dict[str, object]:
+    merged: dict[str, object] = {}
+    for bundle_map in bundle_maps:
+        for family, bundle in bundle_map.items():
+            merged.setdefault(family, bundle)
+    return merged
+
+
+def _cache_primitive_bundles(pid: int | None, profile: GameProfile, bundles: dict[str, object]) -> None:
+    if pid is None or not bundles:
+        return
+    cache_key = _primitive_bundle_cache_key(pid, profile)
+    cached = _PRIMITIVE_BUNDLE_CACHE.get(cache_key, {})
+    _PRIMITIVE_BUNDLE_CACHE[cache_key] = _merge_primitive_bundle_maps(cached, bundles)
+
+
+def _cached_primitive_bundles(pid: int | None, profile: GameProfile) -> dict[str, object]:
+    if pid is None:
+        return {}
+    return dict(_PRIMITIVE_BUNDLE_CACHE.get(_primitive_bundle_cache_key(pid, profile), {}))
+
+
+def _blocked_bundle_pointers_for_missing_families(
+    proc: ProcessHandle,
+    layer_addrs: list[int],
+    missing_families: set[str],
+) -> set[int]:
+    if not hasattr(proc, "try_read"):
+        return set()
+    blocked: set[int] = set()
+    for lptr in layer_addrs:
+        if not _is_aligned_user_ptr(lptr):
+            continue
+        layer_data = proc.try_read(lptr, 0xB0)
+        if layer_data is None or len(layer_data) < 0xB0:
+            continue
+        family = bundle_family_for_shape_id(layer_data[LAYER_SHAPE_ID_OFF])
+        if family in missing_families:
+            continue
+        pointer_value = bundle_pointer_value_from_layer(layer_data)
+        if pointer_value:
+            blocked.add(pointer_value)
+    return blocked
+
+
+def _discover_missing_primitive_bundles(
+    proc: ProcessHandle,
+    missing_families: set[str],
+    blocked_pointers: set[int],
+) -> dict[str, object]:
+    if not hasattr(proc, "enumerate_regions") or not hasattr(proc, "try_read"):
+        return {}
+    wanted_shape_ids = candidate_shape_ids_for_families(sorted(missing_families))
+    if not wanted_shape_ids:
+        return {}
+    discovered: dict[str, object] = {}
+    seen_layer_addrs: set[int] = set()
+    regions = _livery_heap_regions(proc.enumerate_regions(), fast_scan=True)
+    for region in regions:
+        for block_base, data in _iter_region_blocks(proc, region):
+            for shape_id in wanted_shape_ids:
+                start = 0
+                needle = bytes([shape_id])
+                while True:
+                    pos = data.find(needle, start)
+                    if pos < 0:
+                        break
+                    start = pos + 1
+                    layer_addr = block_base + pos - LAYER_SHAPE_ID_OFF
+                    if layer_addr < region.base or layer_addr in seen_layer_addrs:
+                        continue
+                    seen_layer_addrs.add(layer_addr)
+                    if not _is_aligned_user_ptr(layer_addr):
+                        continue
+                    if _score_layer(proc, layer_addr) < 5:
+                        continue
+                    layer_data = proc.try_read(layer_addr, 0xB0)
+                    if layer_data is None or len(layer_data) < 0xB0:
+                        continue
+                    pointer_value = bundle_pointer_value_from_layer(layer_data)
+                    if pointer_value and pointer_value in blocked_pointers:
+                        continue
+                    bundle = capture_primitive_bundles_from_layers([(shape_id, layer_data)])
+                    for family, captured in bundle.items():
+                        if family in missing_families and family not in discovered:
+                            discovered[family] = captured
+                    if missing_families.issubset(discovered.keys()):
+                        return discovered
+    return discovered
+
+
+def _resolve_primitive_bundles_for_inject(
+    proc: ProcessHandle,
+    pid: int | None,
+    profile: GameProfile,
+    layer_addrs: list[int],
+    existing_bundles: dict[str, object],
+    shape_types: list[str],
+) -> dict[str, object]:
+    resolved = _merge_primitive_bundle_maps(_cached_primitive_bundles(pid, profile), existing_bundles)
+    missing_families = missing_bundle_families_for_shapes(resolved, shape_types)
+    if not missing_families:
+        return resolved
+    blocked_pointers = _blocked_bundle_pointers_for_missing_families(proc, layer_addrs, missing_families)
+    discovered = _discover_missing_primitive_bundles(proc, missing_families, blocked_pointers)
+    if discovered:
+        _cache_primitive_bundles(pid, profile, discovered)
+        resolved = _merge_primitive_bundle_maps(resolved, discovered)
+    return resolved
 
 
 def _layer_slice(data: bytes, field_offset: int, size: int) -> bytes:
@@ -810,6 +930,7 @@ class FH6Injector(Injector):
                 _LIVERY_GROUP_CACHE[_group_cache_key(self.pid, self.profile)] = primary
             addrs = _read_layer_pointers(self._proc, self._table_addr, count_try)
             primitive_bundles = _capture_group_primitive_bundles(self._proc, addrs)
+            _cache_primitive_bundles(self.pid, self.profile, primitive_bundles)
             if status_cb:
                 status_cb(
                     f"Located vinyl group with {count_try} layer slots. "
@@ -842,7 +963,7 @@ class FH6Injector(Injector):
         layer_addrs: list[int] = (group.meta or {}).get("layer_addrs") or []
         if not layer_addrs:
             return InjectResult(success=False, message="No layer addresses cached. Call find_active_vinyl_group first.")
-        primitive_bundles = (group.meta or {}).get("primitive_bundles") or {}
+        primitive_bundles = dict((group.meta or {}).get("primitive_bundles") or {})
 
         # Normalize shapes to dicts
         shape_dicts: list[dict] = []
@@ -868,9 +989,21 @@ class FH6Injector(Injector):
                 message=(f"Template has {len(layer_addrs)} layer slots, but JSON has {n} shapes. "
                          f"Load a larger template vinyl group."),
             )
+        shape_types = [str(shape_dict.get("type", "rotated_ellipse")) for shape_dict in shape_dicts]
+        primitive_bundles = _resolve_primitive_bundles_for_inject(
+            self._proc,
+            self.pid,
+            self.profile,
+            layer_addrs,
+            primitive_bundles,
+            shape_types,
+        )
+        if group.meta is None:
+            group.meta = {}
+        group.meta["primitive_bundles"] = primitive_bundles
         missing_bundle_families = missing_bundle_families_for_shapes(
             primitive_bundles,
-            [str(shape_dict.get("type", "rotated_ellipse")) for shape_dict in shape_dicts],
+            shape_types,
         )
         if missing_bundle_families:
             missing = ", ".join(sorted(missing_bundle_families))

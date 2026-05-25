@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import struct
 
 
 ELLIPSE_BUNDLE_FAMILY = "ellipse"
@@ -37,6 +38,14 @@ def bundle_family_for_shape_id(shape_id: int) -> str | None:
     return None
 
 
+def candidate_shape_ids_for_families(families: Sequence[str]) -> set[int]:
+    shape_ids: set[int] = set()
+    for family in families:
+        if family == ELLIPSE_BUNDLE_FAMILY:
+            shape_ids.update(_ELLIPSE_SHAPE_IDS)
+    return shape_ids
+
+
 def capture_primitive_bundle(layer_data: bytes, shape_id: int) -> PrimitiveBundle | None:
     family = bundle_family_for_shape_id(shape_id)
     if family is None:
@@ -44,6 +53,20 @@ def capture_primitive_bundle(layer_data: bytes, shape_id: int) -> PrimitiveBundl
     offsets = _bundle_offsets_for_family(family)
     fields = tuple((offset, layer_data[offset:offset + size]) for offset, size in offsets)
     return PrimitiveBundle(family=family, shape_id=shape_id, fields=fields)
+
+
+def bundle_pointer_value(bundle: PrimitiveBundle) -> int:
+    for offset, raw in bundle.fields:
+        if offset == 0xA8 and len(raw) == 8:
+            return struct.unpack("<Q", raw)[0]
+    return 0
+
+
+def bundle_pointer_value_from_layer(layer_data: bytes) -> int:
+    raw = layer_data[0xA8:0xB0]
+    if len(raw) != 8:
+        return 0
+    return struct.unpack("<Q", raw)[0]
 
 
 def capture_primitive_bundles_from_layers(
