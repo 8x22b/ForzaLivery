@@ -49,6 +49,7 @@ from fd6.inject.primitive_bundles import (
     missing_bundle_families_for_shapes,
     primitive_bundle_fields_for_shape_type,
 )
+from fd6.inject.template_guidance import format_missing_primitive_bundle_message
 from fd6.inject.patterns_io import DEFAULT_PATTERNS_PATH, load_patterns
 from fd6.inject.region_order import split_priority_band
 from fd6.inject.rtti_locator import find_livery_group_candidates_any as rtti_find_candidates_any
@@ -926,15 +927,10 @@ class FH6Injector(Injector):
             shape_types,
         )
         if missing_bundle_families:
-            missing = ", ".join(sorted(missing_bundle_families))
             return InjectResult(
                 success=False,
                 shapes_written=0,
-                message=(
-                    "The current vinyl group does not contain all required primitive references "
-                    f"for this import: {missing}. In Forza, change any layer in the active group "
-                    "to the missing primitive once, then retry the injection."
-                ),
+                message=format_missing_primitive_bundle_message(missing_bundle_families),
             )
 
         written = 0

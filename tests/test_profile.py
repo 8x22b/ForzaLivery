@@ -101,9 +101,20 @@ def test_bundled_1500_quality_presets_load() -> None:
     assert {"rotated_ellipse", "rotated_rectangle", "line"}.issubset(
         presets["1500_anime_quality"].shape_types
     )
-    assert "triangle" not in presets["1500_anime_quality"].shape_types
+    assert "triangle" in presets["1500_anime_quality"].shape_types
     assert "circle" not in presets["1500_anime_quality"].shape_types
     assert "ellipse" not in presets["1500_anime_quality"].shape_types
     assert "rotated_rectangle" in presets["1500_sharp_detail"].shape_types
-    assert "triangle" not in presets["1500_sharp_detail"].shape_types
-    assert "triangle" not in presets["1500_logo_clean"].shape_types
+    assert "triangle" in presets["1500_sharp_detail"].shape_types
+    assert "triangle" in presets["1500_logo_clean"].shape_types
+    allowed_forza_shape_types = {
+        "rotated_rectangle",
+        "rectangle",
+        "line",
+        "triangle",
+        "rotated_ellipse",
+        "ellipse",
+        "circle",
+    }
+    for profile in presets.values():
+        assert set(profile.shape_types).issubset(allowed_forza_shape_types)

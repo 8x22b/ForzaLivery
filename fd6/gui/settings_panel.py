@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSpinBox, QVBoxLayout, QWidget
 )
 
+from fd6.inject.template_guidance import recommended_forza_template_session_note
 from fd6.shapegen.profile import Profile, load_profile_from_file, list_bundled_profiles
 
 
@@ -145,7 +146,7 @@ class SettingsPanel(QWidget):
         self.inject_btn.setToolTip(
             "Push the most-recent generated/loaded shapes JSON into the selected Forza title's "
             "active vinyl group. Make sure the in-game vinyl editor is open with a fresh "
-            "sphere-template group before clicking."
+            f"sphere-template group before clicking. {recommended_forza_template_session_note()}"
         )
         self.inject_btn.clicked.connect(self.inject_clicked.emit)
         layout.addWidget(self.inject_btn)
@@ -173,13 +174,14 @@ class SettingsPanel(QWidget):
         if prof.beta:
             tooltip = (
                 f"BETA target: {prof.label}.\n\n{prof.beta_note}\n\n"
-                "Make sure the in-game vinyl editor is open with a fresh sphere-template group."
+                "Make sure the in-game vinyl editor is open with a fresh sphere-template group. "
+                f"{recommended_forza_template_session_note()}"
             )
         else:
             tooltip = (
                 "Push the most-recent generated/loaded shapes JSON into the selected Forza title's "
                 "active vinyl group. Make sure the in-game vinyl editor is open with a fresh "
-                "sphere-template group before clicking."
+                f"sphere-template group before clicking. {recommended_forza_template_session_note()}"
             )
         self.inject_btn.setToolTip(tooltip)
 

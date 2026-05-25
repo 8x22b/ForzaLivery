@@ -13,6 +13,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from fd6.inject.template_guidance import recommended_forza_template_session_note
+
 
 class InjectionWorker(QObject):
     scan_progress = Signal(int, int, int)   # scanned_regions, total_regions, hits_so_far
@@ -70,6 +72,7 @@ class InjectionWorker(QObject):
                 "(typically an extra 2–5 minutes on a large game).",
                 "info",
             )
+            self.status.emit(recommended_forza_template_session_note(), "info")
             if self.fast_scan:
                 self.status.emit(
                     "Fast memory scan is enabled: FD6 will scan all writable regions, "

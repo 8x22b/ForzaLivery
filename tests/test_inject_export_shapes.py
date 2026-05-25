@@ -377,6 +377,7 @@ def test_inject_rejects_ellipse_without_reference_bundle(monkeypatch) -> None:
 
     assert result.success is False
     assert "primitive references" in result.message
+    assert "498 squares + 1 triangle + 1 circle" in result.message
 
 
 def test_inject_rejects_triangle_without_reference_bundle(monkeypatch) -> None:
@@ -399,6 +400,7 @@ def test_inject_rejects_triangle_without_reference_bundle(monkeypatch) -> None:
 
     assert result.success is False
     assert "primitive references" in result.message
+    assert "498 squares + 1 triangle + 1 circle" in result.message
 
 
 def test_inject_rejects_gradient_square_without_reference_bundle(monkeypatch) -> None:
@@ -433,6 +435,7 @@ def test_inject_rejects_gradient_square_without_reference_bundle(monkeypatch) ->
 
     assert result.success is False
     assert "primitive references" in result.message
+    assert "498 squares + 1 triangle + 1 circle" in result.message
 
 
 def test_inject_writes_shapes_in_layer_order(monkeypatch) -> None:
