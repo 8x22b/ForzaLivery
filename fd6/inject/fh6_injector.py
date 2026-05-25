@@ -562,19 +562,24 @@ def _pack_color(shape_dict: dict) -> bytes:
 
 
 def _shape_scale(shape_dict: dict, scale_div: float, coord_scale: float = 1.0) -> tuple[float, float]:
-    """Return FD6 half-dimensions packed into Forza scale units."""
+    """Return FD6 dimensions packed into Forza scale units.
+
+    FD6 shape JSON stores radii / half-extents (`r`, `rx`, `hw`, ...), while
+    Forza's layer scale expects full primitive width and height before applying
+    the game-specific divisor.
+    """
     if "rx" in shape_dict:
         return (
-            (float(shape_dict["rx"]) * coord_scale) / scale_div,
-            (float(shape_dict.get("ry", shape_dict["rx"])) * coord_scale) / scale_div,
+            (float(shape_dict["rx"]) * 2.0 * coord_scale) / scale_div,
+            (float(shape_dict.get("ry", shape_dict["rx"])) * 2.0 * coord_scale) / scale_div,
         )
     if "r" in shape_dict:
-        scale = (float(shape_dict["r"]) * coord_scale) / scale_div
+        scale = (float(shape_dict["r"]) * 2.0 * coord_scale) / scale_div
         return scale, scale
     if "hw" in shape_dict:
         return (
-            (float(shape_dict["hw"]) * coord_scale) / scale_div,
-            (float(shape_dict.get("hh", shape_dict["hw"])) * coord_scale) / scale_div,
+            (float(shape_dict["hw"]) * 2.0 * coord_scale) / scale_div,
+            (float(shape_dict.get("hh", shape_dict["hw"])) * 2.0 * coord_scale) / scale_div,
         )
     return 1.0, 1.0
 
@@ -849,18 +854,11 @@ class FH6Injector(Injector):
                          f"Load a larger template vinyl group."),
             )
 
-        # Forza renders lower-index layers in front of higher-index layers. FD6
-        # shape lists, previews, and JSON output are composited in append order,
-        # where later shapes sit on top. To preserve that visual stacking in-game,
-        # write the earliest FD6 shapes into the highest layer slots among the
-        # used range and the latest FD6 shapes into the lowest/frontmost slots.
-        write_layer_addrs = list(reversed(layer_addrs[:n]))
-
         written = 0
         bytes_total = 0
         skipped = 0
         for i, sd in enumerate(shape_dicts):
-            lptr = write_layer_addrs[i]
+            lptr = layer_addrs[i]
             # SAFETY: revalidate every pointer right before writing. If a layer
             # ever fails the 5/5 check (e.g., game freed/moved it, or scan picked
             # a near-miss), skip rather than writing through junk and crashing FH6.

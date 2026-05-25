@@ -102,15 +102,15 @@ def test_pack_color_returns_4_bytes():
         assert len(_pack_color(shape)) == 4
 
 
-def test_shape_scale_uses_rectangle_half_dimensions():
+def test_shape_scale_converts_rectangle_half_dimensions_to_full_forza_size():
     sx, sy = _shape_scale({"type": "rotated_rectangle", "hw": 12.7, "hh": 1.25}, SCALE_DIVISOR_OTHER)
 
-    assert sx == 12.7 / SCALE_DIVISOR_OTHER
-    assert sy == 1.25 / SCALE_DIVISOR_OTHER
+    assert sx == 25.4 / SCALE_DIVISOR_OTHER
+    assert sy == 2.5 / SCALE_DIVISOR_OTHER
 
 
-def test_shape_scale_keeps_legacy_ellipse_radius_mapping():
+def test_shape_scale_converts_ellipse_radius_to_full_forza_size():
     sx, sy = _shape_scale({"type": "rotated_ellipse", "rx": 8.0, "ry": 3.0}, SCALE_DIVISOR_ELLIPSE)
 
-    assert sx == 8.0 / SCALE_DIVISOR_ELLIPSE
-    assert sy == 3.0 / SCALE_DIVISOR_ELLIPSE
+    assert sx == 16.0 / SCALE_DIVISOR_ELLIPSE
+    assert sy == 6.0 / SCALE_DIVISOR_ELLIPSE
