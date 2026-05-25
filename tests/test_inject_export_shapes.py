@@ -51,6 +51,21 @@ def _ellipse_bundle() -> dict[str, PrimitiveBundle]:
     }
 
 
+def _gradient_square_bundle() -> dict[str, PrimitiveBundle]:
+    return {
+        "gradient_square": PrimitiveBundle(
+            family="gradient_square",
+            shape_id=213,
+            fields=(
+                (0x58, bytes([0x08])),
+                (0x60, bytes.fromhex("2122232425262728")),
+                (0x6C, bytes([0x03])),
+                (0xA8, bytes.fromhex("3132333435363738")),
+            ),
+        )
+    }
+
+
 def test_normalize_forza_shape_dict_converts_triangle_to_forza_primitive() -> None:
     normalized = normalize_forza_shape_dict(
         {
@@ -231,6 +246,47 @@ def test_inject_writes_gradient_triangle_shape_id(monkeypatch) -> None:
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([221])
 
 
+def test_inject_writes_gradient_square_bundle_fields(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(
+        meta={"layer_addrs": [0x3050_0000], "primitive_bundles": _gradient_square_bundle()}
+    )
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "gradient_square",
+                "x": 50.0,
+                "y": 50.0,
+                "hw": 8.0,
+                "hh": 8.0,
+                "angle": 0.0,
+                "color": [255, 255, 255, 255],
+            }
+        ],
+        handle,
+        image_size=(100, 100),
+        coord_scale=1.0,
+    )
+
+    assert result.success is True
+    writes = {addr - 0x3050_0000: data for addr, data in proc.writes}
+    assert writes[0x58] == bytes([0x08])
+    assert writes[0x60] == bytes.fromhex("2122232425262728")
+    assert writes[0x6C] == bytes([0x03])
+    assert writes[0xA8] == bytes.fromhex("3132333435363738")
+    assert writes[LAYER_SHAPE_ID_OFF] == bytes([213])
+
+
 def test_inject_preserves_alpha_channel(monkeypatch) -> None:
     profile = SimpleNamespace(
         scale_divisor_ellipse=63.0,
@@ -287,6 +343,40 @@ def test_inject_rejects_ellipse_without_reference_bundle(monkeypatch) -> None:
                 "y": 12.0,
                 "rx": 5.0,
                 "ry": 4.0,
+                "angle": 0.0,
+                "color": [255, 255, 255, 128],
+            }
+        ],
+        handle,
+        image_size=(20, 20),
+        coord_scale=1.0,
+    )
+
+    assert result.success is False
+    assert "primitive references" in result.message
+
+
+def test_inject_rejects_gradient_square_without_reference_bundle(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3300_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "gradient_square",
+                "x": 10.0,
+                "y": 12.0,
+                "hw": 5.0,
+                "hh": 4.0,
                 "angle": 0.0,
                 "color": [255, 255, 255, 128],
             }

@@ -22,6 +22,20 @@ def _ellipse_bundle(pointer_value: int = 0x8877665544332211) -> PrimitiveBundle:
         ),
     )
 
+
+def _gradient_square_bundle(pointer_value: int = 0x1122334455667788) -> PrimitiveBundle:
+    return PrimitiveBundle(
+        family="gradient_square",
+        shape_id=213,
+        fields=(
+            (0x58, bytes([0x08])),
+            (0x60, bytes.fromhex("2122232425262728")),
+            (0x6C, bytes([0x03])),
+            (0xA8, struct.pack("<Q", pointer_value)),
+        ),
+    )
+
+
 def test_resolve_primitive_bundles_uses_process_cache(monkeypatch) -> None:
     pid = 4242
     profile = default_profile()
@@ -42,6 +56,28 @@ def test_resolve_primitive_bundles_uses_process_cache(monkeypatch) -> None:
     )
 
     assert resolved["ellipse"] == bundle
+
+
+def test_resolve_primitive_bundles_uses_process_cache_for_gradient_square(monkeypatch) -> None:
+    pid = 5252
+    profile = default_profile()
+    bundle = _gradient_square_bundle()
+    monkeypatch.setattr(
+        fh6_injector,
+        "_PRIMITIVE_BUNDLE_CACHE",
+        {(pid, profile.key): {"gradient_square": bundle}},
+    )
+
+    resolved = fh6_injector._resolve_primitive_bundles_for_inject(
+        SimpleNamespace(),
+        pid,
+        profile,
+        [],
+        {},
+        ["gradient_square"],
+    )
+
+    assert resolved["gradient_square"] == bundle
 
 
 def test_resolve_primitive_bundles_does_not_mutate_when_cache_missing(monkeypatch) -> None:
