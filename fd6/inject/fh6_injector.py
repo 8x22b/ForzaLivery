@@ -45,9 +45,6 @@ from fd6.inject.export_shapes import (
 )
 from fd6.inject.game_profiles import GameProfile, default_profile
 from fd6.inject.primitive_bundles import (
-    bundle_family_for_shape_id,
-    bundle_pointer_value_from_layer,
-    candidate_shape_ids_for_families,
     capture_primitive_bundles_from_layers,
     missing_bundle_families_for_shapes,
     primitive_bundle_fields_for_shape_type,
@@ -312,75 +309,6 @@ def _cached_primitive_bundles(pid: int | None, profile: GameProfile) -> dict[str
     return dict(_PRIMITIVE_BUNDLE_CACHE.get(_primitive_bundle_cache_key(pid, profile), {}))
 
 
-def _blocked_bundle_pointers_for_missing_families(
-    proc: ProcessHandle,
-    layer_addrs: list[int],
-    missing_families: set[str],
-) -> set[int]:
-    if not hasattr(proc, "try_read"):
-        return set()
-    blocked: set[int] = set()
-    for lptr in layer_addrs:
-        if not _is_aligned_user_ptr(lptr):
-            continue
-        layer_data = proc.try_read(lptr, 0xB0)
-        if layer_data is None or len(layer_data) < 0xB0:
-            continue
-        family = bundle_family_for_shape_id(layer_data[LAYER_SHAPE_ID_OFF])
-        if family in missing_families:
-            continue
-        pointer_value = bundle_pointer_value_from_layer(layer_data)
-        if pointer_value:
-            blocked.add(pointer_value)
-    return blocked
-
-
-def _discover_missing_primitive_bundles(
-    proc: ProcessHandle,
-    missing_families: set[str],
-    blocked_pointers: set[int],
-) -> dict[str, object]:
-    if not hasattr(proc, "enumerate_regions") or not hasattr(proc, "try_read"):
-        return {}
-    wanted_shape_ids = candidate_shape_ids_for_families(sorted(missing_families))
-    if not wanted_shape_ids:
-        return {}
-    discovered: dict[str, object] = {}
-    seen_layer_addrs: set[int] = set()
-    regions = _livery_heap_regions(proc.enumerate_regions(), fast_scan=True)
-    for region in regions:
-        for block_base, data in _iter_region_blocks(proc, region):
-            for shape_id in wanted_shape_ids:
-                start = 0
-                needle = bytes([shape_id])
-                while True:
-                    pos = data.find(needle, start)
-                    if pos < 0:
-                        break
-                    start = pos + 1
-                    layer_addr = block_base + pos - LAYER_SHAPE_ID_OFF
-                    if layer_addr < region.base or layer_addr in seen_layer_addrs:
-                        continue
-                    seen_layer_addrs.add(layer_addr)
-                    if not _is_aligned_user_ptr(layer_addr):
-                        continue
-                    if _score_layer(proc, layer_addr) < 5:
-                        continue
-                    layer_data = proc.try_read(layer_addr, 0xB0)
-                    if layer_data is None or len(layer_data) < 0xB0:
-                        continue
-                    pointer_value = bundle_pointer_value_from_layer(layer_data)
-                    if pointer_value and pointer_value in blocked_pointers:
-                        continue
-                    bundle = capture_primitive_bundles_from_layers([(shape_id, layer_data)])
-                    for family, captured in bundle.items():
-                        if family in missing_families and family not in discovered:
-                            discovered[family] = captured
-                    if missing_families.issubset(discovered.keys()):
-                        return discovered
-    return discovered
-
-
 def _resolve_primitive_bundles_for_inject(
     proc: ProcessHandle,
     pid: int | None,
@@ -390,14 +318,6 @@ def _resolve_primitive_bundles_for_inject(
     shape_types: list[str],
 ) -> dict[str, object]:
     resolved = _merge_primitive_bundle_maps(_cached_primitive_bundles(pid, profile), existing_bundles)
-    missing_families = missing_bundle_families_for_shapes(resolved, shape_types)
-    if not missing_families:
-        return resolved
-    blocked_pointers = _blocked_bundle_pointers_for_missing_families(proc, layer_addrs, missing_families)
-    discovered = _discover_missing_primitive_bundles(proc, missing_families, blocked_pointers)
-    if discovered:
-        _cache_primitive_bundles(pid, profile, discovered)
-        resolved = _merge_primitive_bundle_maps(resolved, discovered)
     return resolved
 
 
