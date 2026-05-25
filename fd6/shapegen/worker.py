@@ -51,19 +51,18 @@ class GenerationWorker(QObject):
             getattr(self.profile, "layer_ordering", "none"),
         )
 
-    def _output_preview(
-        self,
-        fallback_canvas: np.ndarray | None,
-        target: np.ndarray,
-        alpha_mask: np.ndarray | None,
-    ) -> np.ndarray | None:
-        if getattr(self.profile, "layer_ordering", "none") != "anime":
-            return fallback_canvas
+    def _output_preview(self, target: np.ndarray) -> np.ndarray | None:
+        if self._engine is None:
+            return None
         shapes = self._output_shapes(target.shape[1], target.shape[0])
-        if alpha_mask is not None:
+        # Always re-render the final preview from the exported shape list instead
+        # of showing the native engine canvas. This keeps the finished preview,
+        # saved PNG, and Upload JSON path in sync even when fastcore uses
+        # internal-only primitives (for example line candidates that export as
+        # rotated rectangles) or a different working background.
+        if self.sticker_mode:
             return render_shapes(shapes, target.shape[1], target.shape[0], transparent_bg=True)
-        background = tuple(int(v) for v in target.reshape(-1, 3).mean(axis=0))
-        return render_shapes(shapes, target.shape[1], target.shape[0], background=background)
+        return render_shapes(shapes, target.shape[1], target.shape[0], background=(255, 255, 255))
 
     def stop(self) -> None:
         self._stop_requested = True
@@ -146,7 +145,7 @@ class GenerationWorker(QObject):
                     self.error.emit(event.message)
                     return
                 elif event.kind == "done":
-                    preview_canvas = self._output_preview(event.canvas, target, alpha_mask)
+                    preview_canvas = self._output_preview(target)
                     if preview_canvas is not None:
                         self.preview.emit(preview_canvas)
                         self._save_preview_png(preview_canvas, preview_path)
