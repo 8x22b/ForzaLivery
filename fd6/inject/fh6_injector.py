@@ -71,7 +71,7 @@ TABLE_OFF = 0x78   # u64 pointer to layer table (array of u64 layer pointers, 8-
 LAYER_POS_OFF = 0x18      # 2 x f32: x, y
 LAYER_SCALE_OFF = 0x28    # 2 x f32: scale_x, scale_y
 LAYER_ROT_OFF = 0x50      # f32: rotation degrees
-LAYER_COLOR_OFF = 0x74    # 4 bytes: R, G, B, alpha (alpha must be 0 or 255)
+LAYER_COLOR_OFF = 0x74    # 4 bytes: R, G, B, alpha
 LAYER_MASK_OFF = 0x78     # u8: mask flag (0 or 1)
 LAYER_SHAPE_ID_OFF = 0x7A # u8: shape type id (102 = ellipse, 101 = other)
 LAYER_READ_START = LAYER_POS_OFF
@@ -83,6 +83,7 @@ SCALE_DIVISOR_ELLIPSE = 63.0
 SCALE_DIVISOR_OTHER = 127.0
 SHAPE_ID_ELLIPSE = 102
 SHAPE_ID_OTHER = 101
+KNOWN_LAYER_SHAPE_IDS = frozenset({101, 102, 103, 213, 221})
 
 # Sphere-fingerprint full-table acceptance threshold. After 16/16 strict
 # layer sampling passes, we read the entire table and check what fraction of
@@ -278,7 +279,7 @@ def _score_layer(proc: ProcessHandle, lptr: int) -> int:
     Returns the count of plausibility checks that passed. We use the *strict*
     criteria here — a sphere-template layer that hasn't been modified has very
     tight values (position within image canvas, scale ~32-64 / 63, rotation 0,
-    color RGBA with alpha 255 or 0, shape_id == 102 for ellipse, mask == 0).
+    color RGBA bytes, a known shape_id, mask == 0).
     """
     if not _is_aligned_user_ptr(lptr):
         return 0
@@ -304,7 +305,7 @@ def _score_layer_window(data: bytes) -> int:
         score += 1
     # Shape ID: must be a known FH6 shape id
     shape = _layer_slice(data, LAYER_SHAPE_ID_OFF, 1)
-    if shape and shape[0] in (101, 102):
+    if shape and shape[0] in KNOWN_LAYER_SHAPE_IDS:
         score += 1
     # Mask: must be 0 or 1
     mask = _layer_slice(data, LAYER_MASK_OFF, 1)
@@ -325,7 +326,7 @@ def _score_layer_by_fields(proc: ProcessHandle, lptr: int) -> int:
     if color and len(color) == 4:
         score += 1
     shape = proc.try_read(lptr + LAYER_SHAPE_ID_OFF, 1)
-    if shape and shape[0] in (101, 102):
+    if shape and shape[0] in KNOWN_LAYER_SHAPE_IDS:
         score += 1
     mask = proc.try_read(lptr + LAYER_MASK_OFF, 1)
     if mask and mask[0] in (0, 1):
@@ -549,14 +550,15 @@ def _validate_cached_group(
 
 
 def _pack_color(shape_dict: dict) -> bytes:
-    """Convert FD6 shape's color to RGBA 4 bytes with alpha forced to 255."""
+    """Convert FD6 shape color to raw RGBA bytes, preserving alpha when provided."""
     color = shape_dict.get("color")
     if not isinstance(color, (list, tuple)) or len(color) < 3:
         return bytes([255, 255, 255, 255])
     r = int(color[0]) & 0xFF
     g = int(color[1]) & 0xFF
     b = int(color[2]) & 0xFF
-    return bytes([r, g, b, 255])  # alpha must be 0 or 255; default to 255
+    a = (int(color[3]) & 0xFF) if len(color) >= 4 else 255
+    return bytes([r, g, b, a])
 
 
 def _shape_scale(shape_dict: dict, scale_div: float, coord_scale: float = 1.0) -> tuple[float, float]:
@@ -883,7 +885,7 @@ class FH6Injector(Injector):
                 self._proc.write(lptr + LAYER_ROT_OFF, struct.pack('<f', (360.0 - angle) % 360.0))
                 bytes_total += 4
 
-                # Color: RGBA bytes with alpha forced to 255
+                # Color: raw RGBA bytes, including user-selected alpha
                 self._proc.write(lptr + LAYER_COLOR_OFF, _pack_color(sd))
                 bytes_total += 4
 

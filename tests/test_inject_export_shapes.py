@@ -127,7 +127,7 @@ def test_inject_writes_centered_position_and_scaled_geometry(monkeypatch) -> Non
     assert struct.unpack("<2f", writes[LAYER_POS_OFF]) == (50.0, -20.0)
     assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((20.0 / 127.0, 8.0 / 127.0))
     assert struct.unpack("<f", writes[LAYER_ROT_OFF])[0] == 330.0
-    assert writes[LAYER_COLOR_OFF] == bytes([10, 20, 30, 255])
+    assert writes[LAYER_COLOR_OFF] == bytes([10, 20, 30, 40])
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([101])
     assert writes[LAYER_MASK_OFF] == bytes([0])
 
@@ -165,3 +165,38 @@ def test_inject_writes_gradient_triangle_shape_id(monkeypatch) -> None:
     assert result.success is True
     writes = {addr - 0x3000_0000: data for addr, data in proc.writes}
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([221])
+
+
+def test_inject_preserves_alpha_channel(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3100_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "rotated_ellipse",
+                "x": 10.0,
+                "y": 12.0,
+                "rx": 5.0,
+                "ry": 4.0,
+                "angle": 0.0,
+                "color": [255, 255, 255, 128],
+            }
+        ],
+        handle,
+        image_size=(20, 20),
+        coord_scale=1.0,
+    )
+
+    assert result.success is True
+    writes = {addr - 0x3100_0000: data for addr, data in proc.writes}
+    assert writes[LAYER_COLOR_OFF] == bytes([255, 255, 255, 128])

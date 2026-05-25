@@ -2,7 +2,7 @@
 
 The injector now uses the LiveryGroup + layer_table strategy (no static struct
 layout). We test the helpers that don't require an attached process:
-  - `_pack_color`: RGBA packing with forced alpha=255
+  - `_pack_color`: RGBA packing that preserves alpha
   - `_is_user_ptr`: pointer-range validator
   - layer offset constants (smoke test — these are what the inject loop writes)
 """
@@ -27,10 +27,10 @@ def test_patterns_are_populated_always_true():
     assert patterns_are_populated() is True
 
 
-def test_pack_color_forces_alpha_255():
-    shape = {"color": [255, 128, 64, 50]}  # alpha 50 should be overridden to 255
+def test_pack_color_preserves_alpha():
+    shape = {"color": [255, 128, 64, 50]}
     out = _pack_color(shape)
-    assert out == bytes([255, 128, 64, 255])
+    assert out == bytes([255, 128, 64, 50])
 
 
 def test_pack_color_three_channel_input():
@@ -49,7 +49,7 @@ def test_pack_color_clamps_to_byte_range():
     shape = {"color": [300, -5, 256, 0]}
     out = _pack_color(shape)
     # 300 & 0xFF = 44, -5 & 0xFF = 251, 256 & 0xFF = 0
-    assert out == bytes([44, 251, 0, 255])
+    assert out == bytes([44, 251, 0, 0])
 
 
 def test_is_user_ptr_validates_range():
