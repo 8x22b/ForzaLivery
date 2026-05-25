@@ -6,11 +6,23 @@ import struct
 
 
 ELLIPSE_BUNDLE_FAMILY = "ellipse"
+TRIANGLE_BUNDLE_FAMILY = "triangle"
 GRADIENT_SQUARE_BUNDLE_FAMILY = "gradient_square"
 
 _ELLIPSE_SHAPE_TYPES = frozenset({"circle", "ellipse", "rotated_ellipse"})
 _ELLIPSE_SHAPE_IDS = frozenset({102})
 _ELLIPSE_BUNDLE_OFFSETS = (
+    (0x38, 8),
+    (0x48, 8),
+    (0x58, 1),
+    (0x60, 8),
+    (0x6C, 1),
+    (0xA8, 8),
+)
+
+_TRIANGLE_SHAPE_TYPES = frozenset({"triangle"})
+_TRIANGLE_SHAPE_IDS = frozenset({103})
+_TRIANGLE_BUNDLE_OFFSETS = (
     (0x38, 8),
     (0x48, 8),
     (0x58, 1),
@@ -39,6 +51,8 @@ class PrimitiveBundle:
 def bundle_family_for_shape_type(type_name: str) -> str | None:
     if type_name in _ELLIPSE_SHAPE_TYPES:
         return ELLIPSE_BUNDLE_FAMILY
+    if type_name in _TRIANGLE_SHAPE_TYPES:
+        return TRIANGLE_BUNDLE_FAMILY
     if type_name in _GRADIENT_SQUARE_SHAPE_TYPES:
         return GRADIENT_SQUARE_BUNDLE_FAMILY
     return None
@@ -47,6 +61,8 @@ def bundle_family_for_shape_type(type_name: str) -> str | None:
 def bundle_family_for_shape_id(shape_id: int) -> str | None:
     if shape_id in _ELLIPSE_SHAPE_IDS:
         return ELLIPSE_BUNDLE_FAMILY
+    if shape_id in _TRIANGLE_SHAPE_IDS:
+        return TRIANGLE_BUNDLE_FAMILY
     if shape_id in _GRADIENT_SQUARE_SHAPE_IDS:
         return GRADIENT_SQUARE_BUNDLE_FAMILY
     return None
@@ -57,6 +73,8 @@ def candidate_shape_ids_for_families(families: Sequence[str]) -> set[int]:
     for family in families:
         if family == ELLIPSE_BUNDLE_FAMILY:
             shape_ids.update(_ELLIPSE_SHAPE_IDS)
+        elif family == TRIANGLE_BUNDLE_FAMILY:
+            shape_ids.update(_TRIANGLE_SHAPE_IDS)
         elif family == GRADIENT_SQUARE_BUNDLE_FAMILY:
             shape_ids.update(_GRADIENT_SQUARE_SHAPE_IDS)
     return shape_ids
@@ -127,6 +145,8 @@ def missing_bundle_families_for_shapes(
 def _bundle_offsets_for_family(family: str) -> tuple[tuple[int, int], ...]:
     if family == ELLIPSE_BUNDLE_FAMILY:
         return _ELLIPSE_BUNDLE_OFFSETS
+    if family == TRIANGLE_BUNDLE_FAMILY:
+        return _TRIANGLE_BUNDLE_OFFSETS
     if family == GRADIENT_SQUARE_BUNDLE_FAMILY:
         return _GRADIENT_SQUARE_BUNDLE_OFFSETS
     raise ValueError(f"Unsupported primitive bundle family: {family}")

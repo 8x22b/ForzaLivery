@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fd6.inject.primitive_bundles import (
     ELLIPSE_BUNDLE_FAMILY,
+    TRIANGLE_BUNDLE_FAMILY,
     GRADIENT_SQUARE_BUNDLE_FAMILY,
     PrimitiveBundle,
     bundle_family_for_shape_id,
@@ -29,12 +30,14 @@ def test_bundle_family_for_shape_type_maps_ellipse_variants() -> None:
     assert bundle_family_for_shape_type("circle") == ELLIPSE_BUNDLE_FAMILY
     assert bundle_family_for_shape_type("ellipse") == ELLIPSE_BUNDLE_FAMILY
     assert bundle_family_for_shape_type("rotated_ellipse") == ELLIPSE_BUNDLE_FAMILY
+    assert bundle_family_for_shape_type("triangle") == TRIANGLE_BUNDLE_FAMILY
     assert bundle_family_for_shape_type("gradient_square") == GRADIENT_SQUARE_BUNDLE_FAMILY
     assert bundle_family_for_shape_type("rotated_rectangle") is None
 
 
 def test_bundle_family_for_shape_id_maps_ellipse() -> None:
     assert bundle_family_for_shape_id(102) == ELLIPSE_BUNDLE_FAMILY
+    assert bundle_family_for_shape_id(103) == TRIANGLE_BUNDLE_FAMILY
     assert bundle_family_for_shape_id(213) == GRADIENT_SQUARE_BUNDLE_FAMILY
     assert bundle_family_for_shape_id(101) is None
 
@@ -63,6 +66,23 @@ def test_capture_gradient_square_bundle_extracts_gradient_specific_ranges() -> N
         family=GRADIENT_SQUARE_BUNDLE_FAMILY,
         shape_id=213,
         fields=(
+            (0x58, bytes([0x24])),
+            (0x60, bytes.fromhex("2122232425262728")),
+            (0x6C, bytes([0x42])),
+            (0xA8, bytes.fromhex("3132333435363738")),
+        ),
+    )
+
+
+def test_capture_triangle_bundle_extracts_triangle_specific_ranges() -> None:
+    bundle = capture_primitive_bundle(_layer_bytes(103), 103)
+
+    assert bundle == PrimitiveBundle(
+        family=TRIANGLE_BUNDLE_FAMILY,
+        shape_id=103,
+        fields=(
+            (0x38, bytes.fromhex("0102030405060708")),
+            (0x48, bytes.fromhex("1112131415161718")),
             (0x58, bytes([0x24])),
             (0x60, bytes.fromhex("2122232425262728")),
             (0x6C, bytes([0x42])),
@@ -102,6 +122,13 @@ def test_primitive_bundle_fields_for_shape_type_returns_gradient_square_fields()
     assert primitive_bundle_fields_for_shape_type(bundles, "gradient_square") == bundle.fields
 
 
+def test_primitive_bundle_fields_for_shape_type_returns_triangle_fields() -> None:
+    bundle = capture_primitive_bundle(_layer_bytes(103), 103)
+    bundles = {TRIANGLE_BUNDLE_FAMILY: bundle}
+
+    assert primitive_bundle_fields_for_shape_type(bundles, "triangle") == bundle.fields
+
+
 def test_missing_bundle_families_for_shapes_reports_ellipse_requirements() -> None:
     missing = missing_bundle_families_for_shapes({}, ["rotated_rectangle", "rotated_ellipse"])
 
@@ -112,3 +139,9 @@ def test_missing_bundle_families_for_shapes_reports_gradient_square_requirements
     missing = missing_bundle_families_for_shapes({}, ["gradient_square"])
 
     assert missing == {GRADIENT_SQUARE_BUNDLE_FAMILY}
+
+
+def test_missing_bundle_families_for_shapes_reports_triangle_requirements() -> None:
+    missing = missing_bundle_families_for_shapes({}, ["triangle"])
+
+    assert missing == {TRIANGLE_BUNDLE_FAMILY}

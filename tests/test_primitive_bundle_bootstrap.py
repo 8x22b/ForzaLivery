@@ -36,6 +36,21 @@ def _gradient_square_bundle(pointer_value: int = 0x1122334455667788) -> Primitiv
     )
 
 
+def _triangle_bundle(pointer_value: int = 0x99AABBCCDDEEFF00) -> PrimitiveBundle:
+    return PrimitiveBundle(
+        family="triangle",
+        shape_id=103,
+        fields=(
+            (0x38, bytes.fromhex("0102030405060708")),
+            (0x48, bytes.fromhex("1112131415161718")),
+            (0x58, bytes([0x08])),
+            (0x60, bytes.fromhex("2122232425262728")),
+            (0x6C, bytes([0x03])),
+            (0xA8, struct.pack("<Q", pointer_value)),
+        ),
+    )
+
+
 def test_resolve_primitive_bundles_uses_process_cache(monkeypatch) -> None:
     pid = 4242
     profile = default_profile()
@@ -78,6 +93,28 @@ def test_resolve_primitive_bundles_uses_process_cache_for_gradient_square(monkey
     )
 
     assert resolved["gradient_square"] == bundle
+
+
+def test_resolve_primitive_bundles_uses_process_cache_for_triangle(monkeypatch) -> None:
+    pid = 6262
+    profile = default_profile()
+    bundle = _triangle_bundle()
+    monkeypatch.setattr(
+        fh6_injector,
+        "_PRIMITIVE_BUNDLE_CACHE",
+        {(pid, profile.key): {"triangle": bundle}},
+    )
+
+    resolved = fh6_injector._resolve_primitive_bundles_for_inject(
+        SimpleNamespace(),
+        pid,
+        profile,
+        [],
+        {},
+        ["triangle"],
+    )
+
+    assert resolved["triangle"] == bundle
 
 
 def test_resolve_primitive_bundles_does_not_mutate_when_cache_missing(monkeypatch) -> None:

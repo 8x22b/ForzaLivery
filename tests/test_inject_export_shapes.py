@@ -66,6 +66,23 @@ def _gradient_square_bundle() -> dict[str, PrimitiveBundle]:
     }
 
 
+def _triangle_bundle() -> dict[str, PrimitiveBundle]:
+    return {
+        "triangle": PrimitiveBundle(
+            family="triangle",
+            shape_id=103,
+            fields=(
+                (0x38, bytes.fromhex("0102030405060708")),
+                (0x48, bytes.fromhex("1112131415161718")),
+                (0x58, bytes([0x08])),
+                (0x60, bytes.fromhex("2122232425262728")),
+                (0x6C, bytes([0x03])),
+                (0xA8, bytes.fromhex("3132333435363738")),
+            ),
+        )
+    }
+
+
 def test_normalize_forza_shape_dict_converts_triangle_to_forza_primitive() -> None:
     normalized = normalize_forza_shape_dict(
         {
@@ -156,7 +173,7 @@ def test_inject_writes_triangle_as_forza_primitive(monkeypatch) -> None:
     injector = FH6Injector(pid=1234, profile=profile)
     proc = FakeWriterProcess()
     injector._proc = proc
-    handle = VinylGroupHandle(meta={"layer_addrs": [0x1000_0000]})
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x1000_0000], "primitive_bundles": _triangle_bundle()})
     monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
 
     result = injector.inject(
@@ -166,6 +183,12 @@ def test_inject_writes_triangle_as_forza_primitive(monkeypatch) -> None:
 
     assert result.success is True
     writes = {addr - 0x1000_0000: data for addr, data in proc.writes}
+    assert writes[0x38] == bytes.fromhex("0102030405060708")
+    assert writes[0x48] == bytes.fromhex("1112131415161718")
+    assert writes[0x58] == bytes([0x08])
+    assert writes[0x60] == bytes.fromhex("2122232425262728")
+    assert writes[0x6C] == bytes([0x03])
+    assert writes[0xA8] == bytes.fromhex("3132333435363738")
     assert struct.unpack("<2f", writes[LAYER_POS_OFF]) == pytest.approx((10.0, -5.0))
     assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((10.0 / 127.0, 5.0 / 127.0))
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([103])
@@ -350,6 +373,28 @@ def test_inject_rejects_ellipse_without_reference_bundle(monkeypatch) -> None:
         handle,
         image_size=(20, 20),
         coord_scale=1.0,
+    )
+
+    assert result.success is False
+    assert "primitive references" in result.message
+
+
+def test_inject_rejects_triangle_without_reference_bundle(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3250_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [{"type": "triangle", "x1": 0, "y1": 0, "x2": 0, "y2": 10, "x3": 20, "y3": 5, "color": [1, 2, 3, 255]}],
+        handle,
     )
 
     assert result.success is False
