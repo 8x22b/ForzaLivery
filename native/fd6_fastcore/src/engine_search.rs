@@ -158,6 +158,7 @@ impl FastCoreEngine {
                 self.canvas_revision,
                 &options.alpha_values,
                 options.effective_overpaint_penalty(),
+                options.effective_edge_purity_penalty(),
                 options.effective_detail_boost(),
             )),
             crate::gpu::SearchBackend::Cpu => None,

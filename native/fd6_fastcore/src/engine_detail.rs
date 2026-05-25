@@ -3,6 +3,7 @@ use crate::engine_math::div_ceil;
 const DETAIL_NORMALIZER: f64 = 96.0;
 const DETAIL_RESIDUAL_START: f64 = 256.0;
 const DETAIL_RESIDUAL_FULL: f64 = 4096.0;
+const EDGE_PURITY_PENALTY_SCALE: f64 = 384.0;
 
 pub(crate) fn compute_detail_weights(
     width: usize,
@@ -223,6 +224,24 @@ pub(crate) fn ink_protection_weight(rgb: [f64; 3]) -> f64 {
     (luma_weight * (0.7 + 0.3 * (1.0 - saturation))).clamp(0.0, 1.0)
 }
 
+pub(crate) fn edge_map_purity_penalty(
+    detail_weight: f64,
+    new_error_sq: f64,
+    local_alpha_weight: f64,
+    penalty: f64,
+) -> f64 {
+    if penalty <= 0.0 || detail_weight <= 0.0 || local_alpha_weight <= 0.0 {
+        return 0.0;
+    }
+    let edge_weight = detail_weight.clamp(0.0, 1.0);
+    let alpha_weight = local_alpha_weight.clamp(0.0, 1.0);
+    let unresolved = detail_residual_factor(new_error_sq);
+    if unresolved <= 0.0 {
+        return 0.0;
+    }
+    penalty * EDGE_PURITY_PENALTY_SCALE * edge_weight * edge_weight * unresolved * alpha_weight
+}
+
 fn detail_weight(left: [f64; 3], right: [f64; 3], up: [f64; 3], down: [f64; 3]) -> f64 {
     let luma_gx = luma(right) - luma(left);
     let luma_gy = luma(down) - luma(up);
@@ -431,5 +450,24 @@ mod tests {
 
         assert!(dark_ink > 0.8);
         assert!(bright_highlight < 0.2);
+    }
+
+    #[test]
+    fn edge_map_purity_penalty_is_zero_for_flat_or_resolved_pixels() {
+        assert_eq!(edge_map_purity_penalty(0.0, 5000.0, 1.0, 1.0), 0.0);
+        assert_eq!(edge_map_purity_penalty(1.0, 0.0, 1.0, 1.0), 0.0);
+        assert_eq!(edge_map_purity_penalty(1.0, 5000.0, 0.0, 1.0), 0.0);
+        assert_eq!(edge_map_purity_penalty(1.0, 5000.0, 1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn edge_map_purity_penalty_prefers_unresolved_edge_crossings() {
+        let flat = edge_map_purity_penalty(0.1, 5000.0, 1.0, 1.0);
+        let edge = edge_map_purity_penalty(1.0, 5000.0, 1.0, 1.0);
+        let resolved = edge_map_purity_penalty(1.0, 128.0, 1.0, 1.0);
+
+        assert!(edge > flat);
+        assert!(edge > resolved);
+        assert!(resolved >= 0.0);
     }
 }

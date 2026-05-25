@@ -198,7 +198,8 @@ impl FastCoreEngine {
         detail_phases=false,
         overpaint_penalty=1.0,
         detail_boost=0.0,
-        alpha_values=None
+        alpha_values=None,
+        edge_purity_penalty=0.0
     ))]
     fn step(
         &mut self,
@@ -213,6 +214,7 @@ impl FastCoreEngine {
         overpaint_penalty: f64,
         detail_boost: f64,
         alpha_values: Option<Vec<u8>>,
+        edge_purity_penalty: f64,
     ) -> PyResult<Option<PyObject>> {
         let options = crate::search_options::SearchOptions::new(
             alpha_values,
@@ -220,6 +222,7 @@ impl FastCoreEngine {
             detail_progress,
             detail_phases,
             overpaint_penalty,
+            edge_purity_penalty,
             detail_boost,
         );
         self.step_impl(

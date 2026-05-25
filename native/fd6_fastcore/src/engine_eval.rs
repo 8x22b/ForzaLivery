@@ -1,6 +1,7 @@
 use crate::engine::{FastCoreEngine, STICKER_OVERLAP_MIN};
 use crate::engine_detail::{
-    detail_multiplier, detail_multiplier_for_weight, ink_protection_weight,
+    detail_multiplier, detail_multiplier_for_weight, edge_map_purity_penalty,
+    ink_protection_weight,
 };
 use crate::engine_math::{
     blend_channel, channel_sq, clamp_byte, pack_rgb, pixel_index, pixel_sq_error, span_pixel_count,
@@ -17,6 +18,7 @@ impl FastCoreEngine {
             None,
             &options.alpha_values,
             options.effective_overpaint_penalty(),
+            options.effective_edge_purity_penalty(),
             options.effective_detail_boost(),
         )
     }
@@ -31,6 +33,7 @@ impl FastCoreEngine {
             None,
             &options.alpha_values,
             options.effective_overpaint_penalty(),
+            options.effective_edge_purity_penalty(),
             options.effective_detail_boost(),
         )
     }
@@ -46,6 +49,7 @@ impl FastCoreEngine {
             Some(color),
             &options.alpha_values,
             options.effective_overpaint_penalty(),
+            options.effective_edge_purity_penalty(),
             options.effective_detail_boost(),
         )
     }
@@ -56,6 +60,7 @@ impl FastCoreEngine {
         forced_color: Option<[u8; 4]>,
         alpha_values: &[u8],
         overpaint_penalty: f64,
+        edge_purity_penalty: f64,
         detail_boost: f64,
     ) -> Option<EvaluatedCandidate> {
         let (spans, bbox) = rasterize_shape(&shape, self.width, self.height);
@@ -76,12 +81,16 @@ impl FastCoreEngine {
             return None;
         }
         let (color, improvement) = match forced_color {
-            Some(color) => (color, self.improvement_for_color(&shape, &spans, color)),
+            Some(color) => (
+                color,
+                self.improvement_for_color(&shape, &spans, color, edge_purity_penalty),
+            ),
             None => self.best_color_for_spans(
                 &shape,
                 &spans,
                 alpha_values,
                 overpaint_penalty,
+                edge_purity_penalty,
                 detail_boost,
             ),
         };
@@ -101,6 +110,7 @@ impl FastCoreEngine {
         spans: &[Span],
         alpha_values: &[u8],
         overpaint_penalty: f64,
+        edge_purity_penalty: f64,
         detail_boost: f64,
     ) -> ([u8; 4], f64) {
         if shape_uses_local_alpha(shape) {
@@ -110,6 +120,7 @@ impl FastCoreEngine {
                 spans,
                 color,
                 overpaint_penalty,
+                edge_purity_penalty,
                 detail_boost,
             );
             return (color, improvement);
@@ -123,6 +134,7 @@ impl FastCoreEngine {
                 spans,
                 color,
                 overpaint_penalty,
+                edge_purity_penalty,
                 detail_boost,
             );
             if improvement > best_improvement {
@@ -139,6 +151,7 @@ impl FastCoreEngine {
                 spans,
                 color,
                 overpaint_penalty,
+                edge_purity_penalty,
                 detail_boost,
             );
             (color, improvement)
@@ -232,8 +245,14 @@ impl FastCoreEngine {
         ]
     }
 
-    fn improvement_for_color(&self, shape: &ShapeRecord, spans: &[Span], color: [u8; 4]) -> f64 {
-        self.weighted_improvement_for_color(shape, spans, color, 1.0, 0.0)
+    fn improvement_for_color(
+        &self,
+        shape: &ShapeRecord,
+        spans: &[Span],
+        color: [u8; 4],
+        edge_purity_penalty: f64,
+    ) -> f64 {
+        self.weighted_improvement_for_color(shape, spans, color, 1.0, edge_purity_penalty, 0.0)
     }
 
     fn weighted_improvement_for_color(
@@ -242,6 +261,7 @@ impl FastCoreEngine {
         spans: &[Span],
         color: [u8; 4],
         overpaint_penalty: f64,
+        edge_purity_penalty: f64,
         detail_boost: f64,
     ) -> f64 {
         let mut improvement = 0.0;
@@ -283,14 +303,22 @@ impl FastCoreEngine {
                 ];
                 let detail_weight = self.detail_weights[span.y * self.width + x] as f64;
                 let protected_edge_weight = detail_weight * ink_protection_weight(target_rgb);
+                let local_alpha_weight = f64::from(alpha) / 255.0;
                 let delta = old_sq - new_sq;
                 let weighted_delta = if delta < 0.0 {
                     delta * overpaint_multiplier(old_sq, overpaint_penalty, protected_edge_weight)
                 } else {
                     delta
                 };
-                improvement += weighted_delta
-                    * detail_multiplier_for_weight(detail_weight, detail_boost, old_sq);
+                let detail_multiplier =
+                    detail_multiplier_for_weight(detail_weight, detail_boost, old_sq);
+                let purity_penalty = edge_map_purity_penalty(
+                    detail_weight,
+                    new_sq,
+                    local_alpha_weight,
+                    edge_purity_penalty,
+                );
+                improvement += weighted_delta * detail_multiplier - purity_penalty;
             }
         }
         improvement

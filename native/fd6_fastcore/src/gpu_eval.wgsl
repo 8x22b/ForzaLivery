@@ -118,7 +118,7 @@ fn target_detail_weight(x: u32, y: u32, target_px: u32, has_alpha: bool) -> f32 
 }
 
 fn detail_residual_factor(old_error: f32) -> f32 {
-  let start = max(params.scoring.w, 0.0);
+  let start = 256.0;
   let full = max(params.scoring.y, start + 1.0);
   return clamp((old_error - start) / (full - start), 0.0, 1.0);
 }
@@ -171,6 +171,18 @@ fn weighted_delta(old_error: f32, new_error: f32, detail_weight: f32, ink_weight
     return delta * penalty;
   }
   return delta;
+}
+
+fn edge_purity_penalty(detail_weight: f32, new_error: f32, alpha_weight: f32) -> f32 {
+  if (params.scoring.w <= 0.0 || detail_weight <= 0.0 || alpha_weight <= 0.0) {
+    return 0.0;
+  }
+  let unresolved = detail_residual_factor(new_error);
+  if (unresolved <= 0.0) {
+    return 0.0;
+  }
+  let edge_weight = clamp(detail_weight, 0.0, 1.0);
+  return params.scoring.w * 384.0 * edge_weight * edge_weight * unresolved * clamp(alpha_weight, 0.0, 1.0);
 }
 
 fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
@@ -485,36 +497,45 @@ fn main(
     let detail_multiplier = residual_detail_multiplier_for_weight(detail_weight, old_px_error);
 
     if (gradient_shape) {
+      let new_error = color_error_with_alpha(tr, tg, tb, cr, cg, cb, shared_colors[0], local_alpha);
       improvement0.x = improvement0.x + detail_multiplier * weighted_delta(
         old_px_error,
-        color_error_with_alpha(tr, tg, tb, cr, cg, cb, shared_colors[0], local_alpha),
+        new_error,
         detail_weight,
         ink_weight,
-      );
+      ) - edge_purity_penalty(detail_weight, new_error, f32(local_alpha) / 255.0);
     } else {
       if (shared_counts.z > 0u) {
-        improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[0]);
+        improvement0.x = improvement0.x + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[0].w) / 255.0);
       }
       if (shared_counts.z > 1u) {
-        improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[1]);
+        improvement0.y = improvement0.y + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[1].w) / 255.0);
       }
       if (shared_counts.z > 2u) {
-        improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[2]);
+        improvement0.z = improvement0.z + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[2].w) / 255.0);
       }
       if (shared_counts.z > 3u) {
-        improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[3]);
+        improvement0.w = improvement0.w + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[3].w) / 255.0);
       }
       if (shared_counts.z > 4u) {
-        improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[4]);
+        improvement1.x = improvement1.x + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[4].w) / 255.0);
       }
       if (shared_counts.z > 5u) {
-        improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[5]);
+        improvement1.y = improvement1.y + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[5].w) / 255.0);
       }
       if (shared_counts.z > 6u) {
-        improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[6]);
+        improvement1.z = improvement1.z + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[6].w) / 255.0);
       }
       if (shared_counts.z > 7u) {
-        improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]), detail_weight, ink_weight);
+        let new_error = color_error(tr, tg, tb, cr, cg, cb, shared_colors[7]);
+        improvement1.w = improvement1.w + detail_multiplier * weighted_delta(old_px_error, new_error, detail_weight, ink_weight) - edge_purity_penalty(detail_weight, new_error, f32(shared_colors[7].w) / 255.0);
       }
     }
   }

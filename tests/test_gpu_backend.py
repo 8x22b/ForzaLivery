@@ -101,6 +101,43 @@ def test_gpu_backend_matches_cpu_rms_on_deterministic_target() -> None:
     assert gpu_done.rms == pytest.approx(cpu_done.rms, abs=1e-6)
 
 
+def test_gpu_backend_matches_cpu_with_edge_purity_penalty() -> None:
+    cpu_profile = Profile(
+        name="cpu-edge-purity",
+        compute_backend="cpu",
+        stop_at=6,
+        random_samples=24,
+        mutated_samples=8,
+        preview_every=6,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        edge_purity_penalty=1.1,
+        shape_types=["rotated_rectangle", "triangle"],
+    )
+    gpu_profile = Profile(
+        name="gpu-edge-purity",
+        compute_backend="gpu",
+        stop_at=6,
+        random_samples=24,
+        mutated_samples=8,
+        preview_every=6,
+        save_at=[],
+        save_every=0,
+        max_threads=1,
+        edge_purity_penalty=1.1,
+        shape_types=["rotated_rectangle", "triangle"],
+    )
+    target = _make_target(40)
+
+    cpu_engine, cpu_done = _run_engine(cpu_profile, target=target)
+    gpu_engine, gpu_done = _run_engine(gpu_profile, target=target)
+
+    assert gpu_engine.backend in {"cpu", "gpu"}
+    assert len(cpu_engine.shapes) == len(gpu_engine.shapes)
+    assert gpu_done.rms == pytest.approx(cpu_done.rms, abs=1e-6)
+
+
 def test_gpu_backend_handles_alpha_mask_generation() -> None:
     target = _make_target(48)
     mask = np.zeros((48, 48), dtype=np.uint8)

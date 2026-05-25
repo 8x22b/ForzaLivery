@@ -33,14 +33,43 @@ class FakeWriterProcess:
         self.writes.append((addr, data))
 
 
-def test_normalize_forza_shape_dict_rejects_triangle() -> None:
-    with pytest.raises(ValueError, match="triangle"):
-        normalize_forza_shape_dict({"type": "triangle", "x1": 0, "y1": 0})
+def test_normalize_forza_shape_dict_converts_triangle_to_forza_primitive() -> None:
+    normalized = normalize_forza_shape_dict(
+        {
+            "type": "triangle",
+            "x1": 0.0,
+            "y1": 0.0,
+            "x2": 0.0,
+            "y2": 10.0,
+            "x3": 20.0,
+            "y3": 5.0,
+            "color": [1, 2, 3, 128],
+        }
+    )
+
+    assert normalized["type"] == "triangle"
+    assert normalized["x"] == pytest.approx(10.0)
+    assert normalized["y"] == pytest.approx(5.0)
+    assert normalized["hw"] == pytest.approx(10.0)
+    assert normalized["hh"] == pytest.approx(5.0)
+    assert normalized["angle"] == pytest.approx(0.0)
+    assert normalized["color"] == [1, 2, 3, 128]
 
 
 def test_normalize_forza_shape_dict_accepts_supported_types() -> None:
     for type_name in FORZA_SUPPORTED_SHAPE_TYPES:
-        normalized = normalize_forza_shape_dict({"type": type_name, "x": 10, "y": 20})
+        shape_dict = {"type": type_name, "x": 10, "y": 20}
+        if type_name == "triangle":
+            shape_dict = {
+                "type": "triangle",
+                "x1": 0.0,
+                "y1": 0.0,
+                "x2": 0.0,
+                "y2": 10.0,
+                "x3": 20.0,
+                "y3": 5.0,
+            }
+        normalized = normalize_forza_shape_dict(shape_dict)
 
         assert normalized["type"] == type_name
 
@@ -71,25 +100,35 @@ def test_is_forza_ellipse_shape_matches_export_semantics() -> None:
 
 
 def test_forza_shape_id_maps_gradient_primitives() -> None:
+    assert forza_shape_id("triangle", ellipse_shape_id=102, other_shape_id=101) == 103
     assert forza_shape_id("gradient_square", ellipse_shape_id=102, other_shape_id=101) == 213
     assert forza_shape_id("gradient_triangle", ellipse_shape_id=102, other_shape_id=101) == 221
     assert forza_shape_id("rotated_rectangle", ellipse_shape_id=102, other_shape_id=101) == 101
 
 
-def test_inject_rejects_unsupported_triangle_before_writing(monkeypatch) -> None:
-    injector = FH6Injector(pid=1234, profile=SimpleNamespace())
+def test_inject_writes_triangle_as_forza_primitive(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
     proc = FakeWriterProcess()
     injector._proc = proc
     handle = VinylGroupHandle(meta={"layer_addrs": [0x1000_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
 
     result = injector.inject(
-        [{"type": "triangle", "x1": 0, "y1": 0, "x2": 1, "y2": 0, "x3": 0, "y3": 1, "color": [1, 2, 3, 255]}],
+        [{"type": "triangle", "x1": 0, "y1": 0, "x2": 0, "y2": 10, "x3": 20, "y3": 5, "color": [1, 2, 3, 255]}],
         handle,
     )
 
-    assert result.success is False
-    assert "triangle" in result.message
-    assert proc.writes == []
+    assert result.success is True
+    writes = {addr - 0x1000_0000: data for addr, data in proc.writes}
+    assert struct.unpack("<2f", writes[LAYER_POS_OFF]) == pytest.approx((10.0, -5.0))
+    assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((10.0 / 127.0, 5.0 / 127.0))
+    assert writes[LAYER_SHAPE_ID_OFF] == bytes([103])
 
 
 def test_inject_writes_centered_position_and_scaled_geometry(monkeypatch) -> None:

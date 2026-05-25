@@ -97,6 +97,7 @@ impl GpuBatchScorer {
                 &[128],
                 1.0,
                 0.0,
+                0.0,
             )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -160,6 +161,7 @@ impl GpuBatchScorer {
         canvas_revision: u64,
         alpha_values: &[u8],
         overpaint_penalty: f64,
+        edge_purity_penalty: f64,
         detail_boost: f64,
     ) -> Result<Vec<ScoredCandidate>, String> {
         if shapes.is_empty() {
@@ -193,6 +195,7 @@ impl GpuBatchScorer {
                 self.alpha_present,
                 alpha_values,
                 overpaint_penalty,
+                edge_purity_penalty,
                 detail_boost,
             )),
         );
@@ -546,6 +549,7 @@ fn make_eval_params(
     alpha_present: u32,
     alpha_values: &[u8],
     overpaint_penalty: f64,
+    edge_purity_penalty: f64,
     detail_boost: f64,
 ) -> EvalParams {
     let mut packed_alphas = [0u32; MAX_ALPHA_VALUES];
@@ -585,7 +589,7 @@ fn make_eval_params(
             overpaint_penalty.max(1.0) as f32,
             OVERPAINT_PROTECT_ERROR_SQ as f32,
             detail_boost.max(0.0) as f32,
-            256.0,
+            edge_purity_penalty.max(0.0) as f32,
         ],
     }
 }
@@ -678,7 +682,7 @@ mod tests {
 
     #[test]
     fn eval_params_pack_alpha_values_for_shader_vecs() {
-        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255], 2.5, 1.25);
+        let params = make_eval_params(16, 24, 3, 0, &[96, 128, 180, 220, 255], 2.5, 0.8, 1.25);
 
         assert_eq!(params.dims, [16, 24, 3, 0]);
         assert_eq!(params.settings[0], 5);
@@ -687,7 +691,7 @@ mod tests {
         approx_eq(params.scoring[0], 2.5);
         approx_eq(params.scoring[1], OVERPAINT_PROTECT_ERROR_SQ as f32);
         approx_eq(params.scoring[2], 1.25);
-        approx_eq(params.scoring[3], 256.0);
+        approx_eq(params.scoring[3], 0.8);
     }
 
     #[test]

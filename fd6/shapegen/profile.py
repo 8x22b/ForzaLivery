@@ -20,6 +20,7 @@ class Profile:
     local_refine_samples: int = 0
     mutated_samples: int = 200
     overpaint_penalty: float = 1.0
+    edge_purity_penalty: float = 0.0
     posterize_levels: int = 256
     preview_every: int = 1
     random_samples: int = 1000
@@ -44,6 +45,7 @@ class Profile:
             "localRefineSamples": str(self.local_refine_samples),
             "mutatedSamples": str(self.mutated_samples),
             "overpaintPenalty": str(self.overpaint_penalty),
+            "edgePurityPenalty": str(self.edge_purity_penalty),
             "posterizeLevels": str(self.posterize_levels),
             "previewEvery": str(self.preview_every),
             "randomSamples": str(self.random_samples),
@@ -127,6 +129,7 @@ def load_profile(name: str, text: str) -> Profile:
     p.local_refine_samples = getint("localRefineSamples", p.local_refine_samples)
     p.mutated_samples = getint("mutatedSamples", p.mutated_samples)
     p.overpaint_penalty = max(1.0, getfloat("overpaintPenalty", p.overpaint_penalty))
+    p.edge_purity_penalty = max(0.0, getfloat("edgePurityPenalty", p.edge_purity_penalty))
     p.posterize_levels = getint("posterizeLevels", p.posterize_levels)
     p.preview_every = getint("previewEvery", p.preview_every)
     p.random_samples = getint("randomSamples", p.random_samples)

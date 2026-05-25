@@ -17,6 +17,7 @@ def test_profile_roundtrip_preserves_compute_backend() -> None:
         layer_ordering="anime",
         local_refine_samples=120,
         overpaint_penalty=2.5,
+        edge_purity_penalty=1.3,
     )
     loaded = load_profile("gpu", profile.to_ini())
     assert loaded.compute_backend == "gpu"
@@ -28,6 +29,7 @@ def test_profile_roundtrip_preserves_compute_backend() -> None:
     assert loaded.layer_ordering == "anime"
     assert loaded.local_refine_samples == 120
     assert loaded.overpaint_penalty == 2.5
+    assert loaded.edge_purity_penalty == 1.3
 
 
 def test_load_profile_rejects_unknown_compute_backend() -> None:
@@ -50,6 +52,7 @@ def test_load_profile_defaults_to_gpu_backend() -> None:
     assert loaded.layer_ordering == "none"
     assert loaded.local_refine_samples == 0
     assert loaded.overpaint_penalty == 1.0
+    assert loaded.edge_purity_penalty == 0.0
 
 
 def test_load_profile_rejects_invalid_alpha_values() -> None:
@@ -93,6 +96,7 @@ def test_bundled_1500_quality_presets_load() -> None:
     assert presets["1500_anime_quality"].layer_ordering == "none"
     assert presets["1500_anime_quality"].local_refine_samples >= 800
     assert 1.0 < presets["1500_anime_quality"].overpaint_penalty <= 2.0
+    assert presets["1500_anime_quality"].edge_purity_penalty > 0.0
     assert presets["1500_anime_quality"].shape_types.count("line") >= 2
     assert {"rotated_ellipse", "rotated_rectangle", "line", "triangle"}.issubset(
         presets["1500_anime_quality"].shape_types
