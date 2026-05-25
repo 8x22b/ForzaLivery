@@ -44,6 +44,11 @@ from fd6.inject.export_shapes import (
     transform_forza_position,
 )
 from fd6.inject.game_profiles import GameProfile, default_profile
+from fd6.inject.primitive_bundles import (
+    capture_primitive_bundles_from_layers,
+    missing_bundle_families_for_shapes,
+    primitive_bundle_fields_for_shape_type,
+)
 from fd6.inject.patterns_io import DEFAULT_PATTERNS_PATH, load_patterns
 from fd6.inject.region_order import split_priority_band
 from fd6.inject.rtti_locator import find_livery_group_candidates_any as rtti_find_candidates_any
@@ -262,6 +267,18 @@ def _read_layer_window(proc: ProcessHandle, lptr: int) -> bytes | None:
     if data and len(data) == LAYER_READ_SIZE:
         return data
     return None
+
+
+def _capture_group_primitive_bundles(proc: ProcessHandle, layer_addrs: list[int]) -> dict[str, object]:
+    layer_windows: list[tuple[int, bytes]] = []
+    for lptr in layer_addrs:
+        if not _is_aligned_user_ptr(lptr):
+            continue
+        layer_data = proc.try_read(lptr, 0xB0)
+        if layer_data is None or len(layer_data) < 0xB0:
+            continue
+        layer_windows.append((layer_data[LAYER_SHAPE_ID_OFF], layer_data))
+    return capture_primitive_bundles_from_layers(layer_windows)
 
 
 def _layer_slice(data: bytes, field_offset: int, size: int) -> bytes:
@@ -792,6 +809,7 @@ class FH6Injector(Injector):
             if self.pid is not None:
                 _LIVERY_GROUP_CACHE[_group_cache_key(self.pid, self.profile)] = primary
             addrs = _read_layer_pointers(self._proc, self._table_addr, count_try)
+            primitive_bundles = _capture_group_primitive_bundles(self._proc, addrs)
             if status_cb:
                 status_cb(
                     f"Located vinyl group with {count_try} layer slots. "
@@ -806,6 +824,7 @@ class FH6Injector(Injector):
                     "group_addr": self._group_addr,
                     "table_addr": self._table_addr,
                     "layer_addrs": addrs,
+                    "primitive_bundles": primitive_bundles,
                 },
             )
         raise RuntimeError(
@@ -823,6 +842,7 @@ class FH6Injector(Injector):
         layer_addrs: list[int] = (group.meta or {}).get("layer_addrs") or []
         if not layer_addrs:
             return InjectResult(success=False, message="No layer addresses cached. Call find_active_vinyl_group first.")
+        primitive_bundles = (group.meta or {}).get("primitive_bundles") or {}
 
         # Normalize shapes to dicts
         shape_dicts: list[dict] = []
@@ -848,6 +868,21 @@ class FH6Injector(Injector):
                 message=(f"Template has {len(layer_addrs)} layer slots, but JSON has {n} shapes. "
                          f"Load a larger template vinyl group."),
             )
+        missing_bundle_families = missing_bundle_families_for_shapes(
+            primitive_bundles,
+            [str(shape_dict.get("type", "rotated_ellipse")) for shape_dict in shape_dicts],
+        )
+        if missing_bundle_families:
+            missing = ", ".join(sorted(missing_bundle_families))
+            return InjectResult(
+                success=False,
+                shapes_written=0,
+                message=(
+                    "The current vinyl group does not contain all required primitive references "
+                    f"for this import: {missing}. In Forza, change any layer in the active group "
+                    "to the missing primitive once, then retry the injection."
+                ),
+            )
 
         written = 0
         bytes_total = 0
@@ -870,6 +905,11 @@ class FH6Injector(Injector):
             )
 
             try:
+                bundle_fields = primitive_bundle_fields_for_shape_type(primitive_bundles, str(shape_type))
+                for offset, raw in bundle_fields:
+                    self._proc.write(lptr + offset, raw)
+                    bytes_total += len(raw)
+
                 # Position: image-space center -> Forza layer-space, with Y negated per bvzrays.
                 pos_x, pos_y = transform_forza_position(sd, image_size=image_size, coord_scale=coord_scale)
                 self._proc.write(lptr + LAYER_POS_OFF, struct.pack('<2f', pos_x, pos_y))

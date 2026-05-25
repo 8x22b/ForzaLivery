@@ -23,6 +23,7 @@ from fd6.inject.fh6_injector import (
     LAYER_SHAPE_ID_OFF,
     _shape_scale,
 )
+from fd6.inject.primitive_bundles import PrimitiveBundle
 
 
 class FakeWriterProcess:
@@ -31,6 +32,23 @@ class FakeWriterProcess:
 
     def write(self, addr: int, data: bytes) -> None:
         self.writes.append((addr, data))
+
+
+def _ellipse_bundle() -> dict[str, PrimitiveBundle]:
+    return {
+        "ellipse": PrimitiveBundle(
+            family="ellipse",
+            shape_id=102,
+            fields=(
+                (0x38, bytes.fromhex("0102030405060708")),
+                (0x48, bytes.fromhex("1112131415161718")),
+                (0x58, bytes([0x24])),
+                (0x60, bytes.fromhex("2122232425262728")),
+                (0x6C, bytes([0x42])),
+                (0xA8, bytes.fromhex("3132333435363738")),
+            ),
+        )
+    }
 
 
 def test_normalize_forza_shape_dict_converts_triangle_to_forza_primitive() -> None:
@@ -223,7 +241,7 @@ def test_inject_preserves_alpha_channel(monkeypatch) -> None:
     injector = FH6Injector(pid=1234, profile=profile)
     proc = FakeWriterProcess()
     injector._proc = proc
-    handle = VinylGroupHandle(meta={"layer_addrs": [0x3100_0000]})
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3100_0000], "primitive_bundles": _ellipse_bundle()})
     monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
 
     result = injector.inject(
@@ -246,6 +264,40 @@ def test_inject_preserves_alpha_channel(monkeypatch) -> None:
     assert result.success is True
     writes = {addr - 0x3100_0000: data for addr, data in proc.writes}
     assert writes[LAYER_COLOR_OFF] == bytes([255, 255, 255, 128])
+
+
+def test_inject_rejects_ellipse_without_reference_bundle(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3200_0000]})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "rotated_ellipse",
+                "x": 10.0,
+                "y": 12.0,
+                "rx": 5.0,
+                "ry": 4.0,
+                "angle": 0.0,
+                "color": [255, 255, 255, 128],
+            }
+        ],
+        handle,
+        image_size=(20, 20),
+        coord_scale=1.0,
+    )
+
+    assert result.success is False
+    assert "primitive references" in result.message
 
 
 def test_inject_writes_shapes_in_layer_order(monkeypatch) -> None:
