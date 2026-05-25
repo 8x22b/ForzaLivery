@@ -89,15 +89,15 @@ def test_transform_forza_position_without_image_size_keeps_origin_based_x() -> N
 def test_shape_scale_respects_coord_scale() -> None:
     sx, sy = _shape_scale({"type": "rotated_rectangle", "hw": 10.0, "hh": 4.0}, 2.0, coord_scale=1.5)
 
-    assert sx == 15.0
-    assert sy == 6.0
+    assert sx == 7.5
+    assert sy == 3.0
 
 
-def test_shape_scale_converts_radius_to_full_forza_size() -> None:
+def test_shape_scale_maps_radius_directly_to_forza_scale() -> None:
     sx, sy = _shape_scale({"type": "rotated_ellipse", "rx": 7.0, "ry": 3.0}, 7.0, coord_scale=1.0)
 
-    assert sx == 2.0
-    assert sy == pytest.approx(6.0 / 7.0)
+    assert sx == 1.0
+    assert sy == pytest.approx(3.0 / 7.0)
 
 
 def test_is_forza_ellipse_shape_matches_export_semantics() -> None:
@@ -134,7 +134,7 @@ def test_inject_writes_triangle_as_forza_primitive(monkeypatch) -> None:
     assert result.success is True
     writes = {addr - 0x1000_0000: data for addr, data in proc.writes}
     assert struct.unpack("<2f", writes[LAYER_POS_OFF]) == pytest.approx((10.0, -5.0))
-    assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((20.0 / 127.0, 10.0 / 127.0))
+    assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((10.0 / 127.0, 5.0 / 127.0))
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([103])
 
 
@@ -171,7 +171,7 @@ def test_inject_writes_centered_position_and_scaled_geometry(monkeypatch) -> Non
     assert result.success is True
     writes = {addr - 0x2000_0000: data for addr, data in proc.writes}
     assert struct.unpack("<2f", writes[LAYER_POS_OFF]) == (50.0, -20.0)
-    assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((40.0 / 127.0, 16.0 / 127.0))
+    assert struct.unpack("<2f", writes[LAYER_SCALE_OFF]) == pytest.approx((20.0 / 127.0, 8.0 / 127.0))
     assert struct.unpack("<f", writes[LAYER_ROT_OFF])[0] == 330.0
     assert writes[LAYER_COLOR_OFF] == bytes([10, 20, 30, 40])
     assert writes[LAYER_SHAPE_ID_OFF] == bytes([101])

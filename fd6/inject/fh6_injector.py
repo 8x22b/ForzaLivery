@@ -562,24 +562,19 @@ def _pack_color(shape_dict: dict) -> bytes:
 
 
 def _shape_scale(shape_dict: dict, scale_div: float, coord_scale: float = 1.0) -> tuple[float, float]:
-    """Return FD6 dimensions packed into Forza scale units.
-
-    FD6 shape JSON stores radii / half-extents (`r`, `rx`, `hw`, ...), while
-    Forza's layer scale expects full primitive width and height before applying
-    the game-specific divisor.
-    """
+    """Return FD6 half-dimensions packed into Forza scale units."""
     if "rx" in shape_dict:
         return (
-            (float(shape_dict["rx"]) * 2.0 * coord_scale) / scale_div,
-            (float(shape_dict.get("ry", shape_dict["rx"])) * 2.0 * coord_scale) / scale_div,
+            (float(shape_dict["rx"]) * coord_scale) / scale_div,
+            (float(shape_dict.get("ry", shape_dict["rx"])) * coord_scale) / scale_div,
         )
     if "r" in shape_dict:
-        scale = (float(shape_dict["r"]) * 2.0 * coord_scale) / scale_div
+        scale = (float(shape_dict["r"]) * coord_scale) / scale_div
         return scale, scale
     if "hw" in shape_dict:
         return (
-            (float(shape_dict["hw"]) * 2.0 * coord_scale) / scale_div,
-            (float(shape_dict.get("hh", shape_dict["hw"])) * 2.0 * coord_scale) / scale_div,
+            (float(shape_dict["hw"]) * coord_scale) / scale_div,
+            (float(shape_dict.get("hh", shape_dict["hw"])) * coord_scale) / scale_div,
         )
     return 1.0, 1.0
 
