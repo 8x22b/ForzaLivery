@@ -5,11 +5,11 @@ import numpy as np
 from PIL import Image
 from PySide6.QtCore import QObject, QThread, Signal
 
+from fd6.inject.preview_render import render_forza_preview
 from fd6.shapegen.alpha_mask import clean_sticker_alpha_mask
 from fd6.shapegen.engine import Engine, EngineConfig
 from fd6.shapegen.layering import order_shapes_for_output
 from fd6.shapegen.profile import Profile
-from fd6.shapegen.render import render_shapes
 from fd6.io.exporter import save_json
 from fd6.io.json_schema import FD6Document
 
@@ -61,8 +61,18 @@ class GenerationWorker(QObject):
         # internal-only primitives (for example line candidates that export as
         # rotated rectangles) or a different working background.
         if self.sticker_mode:
-            return render_shapes(shapes, target.shape[1], target.shape[0], transparent_bg=True)
-        return render_shapes(shapes, target.shape[1], target.shape[0], background=(255, 255, 255))
+            return render_forza_preview(
+                shapes,
+                target.shape[1],
+                target.shape[0],
+                transparent_bg=True,
+            )
+        return render_forza_preview(
+            shapes,
+            target.shape[1],
+            target.shape[0],
+            background=(255, 255, 255),
+        )
 
     def stop(self) -> None:
         self._stop_requested = True

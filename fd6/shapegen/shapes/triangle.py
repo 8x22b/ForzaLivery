@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import random
 
 import numpy as np
@@ -70,6 +71,15 @@ class Triangle(Shape):
 
     @classmethod
     def from_json(cls, data: dict) -> "Triangle":
+        if {"x", "y", "hw", "hh"}.issubset(data):
+            return _triangle_from_forza_primitive(
+                color=tuple(data["color"]),
+                center_x=float(data["x"]),
+                center_y=float(data["y"]),
+                hw=float(data["hw"]),
+                hh=float(data["hh"]),
+                angle=float(data.get("angle", 0.0)),
+            )
         return cls(
             color=tuple(data["color"]),
             x1=float(data["x1"]), y1=float(data["y1"]),
@@ -90,6 +100,47 @@ class Triangle(Shape):
             x3=_clamp(cx + rng.gauss(0, spread), 0, w - 1),
             y3=_clamp(cy + rng.gauss(0, spread), 0, h - 1),
         )
+
+
+def _triangle_from_forza_primitive(
+    *,
+    color: tuple[int, int, int, int],
+    center_x: float,
+    center_y: float,
+    hw: float,
+    hh: float,
+    angle: float,
+) -> Triangle:
+    vertices = (
+        _rotate_vertex(center_x, center_y, hw, 0.0, angle),
+        _rotate_vertex(center_x, center_y, -hw, -hh, angle),
+        _rotate_vertex(center_x, center_y, -hw, hh, angle),
+    )
+    return Triangle(
+        color=color,
+        x1=vertices[0][0],
+        y1=vertices[0][1],
+        x2=vertices[1][0],
+        y2=vertices[1][1],
+        x3=vertices[2][0],
+        y3=vertices[2][1],
+    )
+
+
+def _rotate_vertex(
+    center_x: float,
+    center_y: float,
+    local_x: float,
+    local_y: float,
+    angle: float,
+) -> tuple[float, float]:
+    radians = math.radians(angle)
+    cos_a = math.cos(radians)
+    sin_a = math.sin(radians)
+    return (
+        center_x + local_x * cos_a - local_y * sin_a,
+        center_y + local_x * sin_a + local_y * cos_a,
+    )
 
 
 _register(Triangle)

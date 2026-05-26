@@ -5,10 +5,10 @@ import json
 import numpy as np
 from PIL import Image
 
+from fd6.inject.preview_render import render_forza_preview
 from fd6.shapegen.engine_types import EngineEvent
 from fd6.shapegen.profile import Profile
-from fd6.shapegen.render import render_shapes
-from fd6.shapegen.shapes import RotatedRectangle
+from fd6.shapegen.shapes import RotatedRectangle, Triangle
 from fd6.shapegen.worker import GenerationWorker
 
 
@@ -122,7 +122,7 @@ def test_generation_worker_final_preview_matches_exported_shapes(tmp_path, monke
     worker.run()
 
     assert previews
-    expected = render_shapes([shape], 8, 8, background=(255, 255, 255))
+    expected = render_forza_preview([shape], 8, 8, background=(255, 255, 255))
     np.testing.assert_array_equal(previews[-1], expected)
 
 
@@ -160,5 +160,48 @@ def test_generation_worker_final_preview_uses_transparent_render_for_stickers(tm
     worker.run()
 
     assert previews
-    expected = render_shapes([shape], 8, 8, transparent_bg=True)
+    expected = render_forza_preview([shape], 8, 8, transparent_bg=True)
+    np.testing.assert_array_equal(previews[-1], expected)
+
+
+def test_generation_worker_final_preview_normalizes_triangle_for_forza(tmp_path, monkeypatch) -> None:
+    image_path = tmp_path / "source.png"
+    output_dir = tmp_path / "out"
+    Image.new("RGB", (32, 32), (12, 18, 24)).save(image_path)
+    shape = Triangle(
+        color=(200, 120, 40, 255),
+        x1=6,
+        y1=5,
+        x2=24,
+        y2=10,
+        x3=8,
+        y3=25,
+    )
+
+    class _TrianglePreviewFakeEngine:
+        backend = "gpu"
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.shapes = [shape]
+
+        def request_stop(self) -> None:
+            pass
+
+        def run(self):
+            canvas = np.zeros((32, 32, 3), dtype=np.uint8)
+            yield EngineEvent(kind="done", shape_count=1, canvas=canvas)
+
+    monkeypatch.setattr("fd6.shapegen.worker.Engine", _TrianglePreviewFakeEngine)
+    previews: list[np.ndarray] = []
+    worker = GenerationWorker(
+        image_path,
+        Profile(name="test", stop_at=1, max_resolution=32),
+        output_dir=output_dir,
+    )
+    worker.preview.connect(previews.append)
+
+    worker.run()
+
+    assert previews
+    expected = render_forza_preview([shape], 32, 32, background=(255, 255, 255))
     np.testing.assert_array_equal(previews[-1], expected)

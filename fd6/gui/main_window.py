@@ -509,8 +509,8 @@ class MainWindow(QMainWindow):
         """User clicked Upload JSON -> load the file, render shapes onto the preview pane.
         Does NOT inject. User must click Inject into FH6 after to actually push to game.
         """
+        from fd6.inject.preview_render import render_forza_preview
         from fd6.io.exporter import load_json
-        from fd6.shapegen.render import render_shapes
         try:
             doc = load_json(str(json_path))
             shapes = doc.materialize_shapes()
@@ -526,8 +526,13 @@ class MainWindow(QMainWindow):
         #     stored flag, which also covers legacy JSONs that pre-date the field.
         white_bg_checked = self.settings_panel.sticker_mode_cb.isChecked()
         render_transparent = bool(getattr(doc, "sticker_mode", False)) or not white_bg_checked
-        canvas = render_shapes(shapes, w, h, background=(255, 255, 255),
-                               transparent_bg=render_transparent)
+        canvas = render_forza_preview(
+            shapes,
+            w,
+            h,
+            background=(255, 255, 255),
+            transparent_bg=render_transparent,
+        )
         self.preview.source_view.clear_image()
         self.preview.preview_view.set_numpy(canvas)
         self.preview.status_label.setText(
