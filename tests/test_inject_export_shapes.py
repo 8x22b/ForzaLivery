@@ -11,6 +11,7 @@ from fd6.inject.export_shapes import (
     forza_shape_id,
     is_forza_ellipse_shape,
     normalize_forza_shape_dict,
+    shape_fits_forza_canvas,
     transform_forza_position,
 )
 from fd6.inject.fh6_injector import (
@@ -134,6 +135,20 @@ def test_transform_forza_position_without_image_size_keeps_origin_based_x() -> N
     pos = transform_forza_position({"x": 12.5, "y": 8.0}, image_size=None, coord_scale=1.5)
 
     assert pos == (18.75, -12.0)
+
+
+def test_shape_fits_forza_canvas_rejects_spilling_rotated_ellipse() -> None:
+    assert shape_fits_forza_canvas(
+        {"type": "rotated_ellipse", "x": 5.0, "y": 25.0, "rx": 8.0, "ry": 8.0},
+        image_size=(100, 100),
+    ) is False
+
+
+def test_shape_fits_forza_canvas_accepts_centered_triangle() -> None:
+    assert shape_fits_forza_canvas(
+        {"type": "triangle", "x": 40.0, "y": 40.0, "hw": 10.0, "hh": 8.0, "angle": 0.0},
+        image_size=(100, 100),
+    ) is True
 
 
 def test_shape_scale_respects_coord_scale() -> None:
@@ -436,6 +451,41 @@ def test_inject_rejects_gradient_square_without_reference_bundle(monkeypatch) ->
     assert result.success is False
     assert "primitive references" in result.message
     assert "498 squares + 1 triangle + 1 circle" in result.message
+
+
+def test_inject_rejects_off_canvas_shapes_with_regeneration_hint(monkeypatch) -> None:
+    profile = SimpleNamespace(
+        scale_divisor_ellipse=63.0,
+        scale_divisor_other=127.0,
+        shape_id_ellipse=102,
+        shape_id_other=101,
+    )
+    injector = FH6Injector(pid=1234, profile=profile)
+    proc = FakeWriterProcess()
+    injector._proc = proc
+    handle = VinylGroupHandle(meta={"layer_addrs": [0x3310_0000], "primitive_bundles": _ellipse_bundle()})
+    monkeypatch.setattr("fd6.inject.fh6_injector._score_layer", lambda *_args: 5)
+
+    result = injector.inject(
+        [
+            {
+                "type": "rotated_ellipse",
+                "x": 4.0,
+                "y": 20.0,
+                "rx": 10.0,
+                "ry": 8.0,
+                "angle": 0.0,
+                "color": [255, 255, 255, 128],
+            }
+        ],
+        handle,
+        image_size=(100, 100),
+        coord_scale=1.0,
+    )
+
+    assert result.success is False
+    assert "extend beyond the Forza canvas" in result.message
+    assert "Regenerate the image with the current FD6 build" in result.message
 
 
 def test_inject_writes_shapes_in_layer_order(monkeypatch) -> None:

@@ -151,6 +151,13 @@ impl FastCoreEngine {
         shapes: Vec<ShapeRecord>,
         options: &SearchOptions,
     ) -> Vec<ScoredCandidate> {
+        let shapes: Vec<ShapeRecord> = shapes
+            .into_iter()
+            .filter(|shape| shape.fits_canvas(self.width, self.height))
+            .collect();
+        if shapes.is_empty() {
+            return Vec::new();
+        }
         let gpu_attempt = match &mut self.search_backend {
             crate::gpu::SearchBackend::GpuPrototype(scorer) => Some(scorer.evaluate(
                 &shapes,

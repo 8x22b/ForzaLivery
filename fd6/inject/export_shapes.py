@@ -81,6 +81,17 @@ def transform_forza_position(
     return x * coord_scale, -(y * coord_scale)
 
 
+def shape_fits_forza_canvas(
+    shape_dict: Mapping[str, object],
+    image_size: tuple[int, int] | None,
+) -> bool:
+    if image_size is None:
+        return True
+    width, height = image_size
+    x0, y0, x1, y1 = _shape_raw_bounds(shape_dict)
+    return x0 >= 0.0 and y0 >= 0.0 and x1 <= float(width) and y1 <= float(height)
+
+
 def _normalize_triangle_primitive(shape_dict: Mapping[str, object]) -> dict[str, object]:
     x1 = float(shape_dict["x1"])
     y1 = float(shape_dict["y1"])
@@ -122,6 +133,34 @@ def _normalize_triangle_primitive(shape_dict: Mapping[str, object]) -> dict[str,
         "angle": angle,
         "color": color,
     }
+
+
+def _shape_raw_bounds(shape_dict: Mapping[str, object]) -> tuple[float, float, float, float]:
+    type_name = str(shape_dict.get("type", "rotated_ellipse"))
+    if type_name == "circle":
+        x = float(shape_dict.get("x", 0.0))
+        y = float(shape_dict.get("y", 0.0))
+        r = float(shape_dict.get("r", 0.0))
+        return x - r, y - r, x + r + 1.0, y + r + 1.0
+    if type_name in {"ellipse", "rotated_ellipse"}:
+        x = float(shape_dict.get("x", 0.0))
+        y = float(shape_dict.get("y", 0.0))
+        rx = float(shape_dict.get("rx", shape_dict.get("r", 0.0)))
+        ry = float(shape_dict.get("ry", shape_dict.get("r", 0.0)))
+        radius = max(rx, ry) if type_name == "rotated_ellipse" else None
+        if radius is not None:
+            return x - radius, y - radius, x + radius + 1.0, y + radius + 1.0
+        return x - rx, y - ry, x + rx + 1.0, y + ry + 1.0
+    if type_name in {"rectangle", "rotated_rectangle", "triangle", "gradient_square", "gradient_triangle"}:
+        x = float(shape_dict.get("x", 0.0))
+        y = float(shape_dict.get("y", 0.0))
+        hw = float(shape_dict.get("hw", 0.0))
+        hh = float(shape_dict.get("hh", 0.0))
+        if type_name == "rectangle":
+            return x - hw, y - hh, x + hw + 1.0, y + hh + 1.0
+        radius = (hw * hw + hh * hh) ** 0.5
+        return x - radius, y - radius, x + radius + 1.0, y + radius + 1.0
+    raise ValueError(f"Unsupported shape type for Forza bounds check: {type_name!r}")
 
 
 def _pick_triangle_tip(

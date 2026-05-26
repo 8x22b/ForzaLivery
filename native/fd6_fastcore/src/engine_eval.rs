@@ -63,6 +63,9 @@ impl FastCoreEngine {
         edge_purity_penalty: f64,
         detail_boost: f64,
     ) -> Option<EvaluatedCandidate> {
+        if !shape.fits_canvas(self.width, self.height) {
+            return None;
+        }
         let (spans, bbox) = rasterize_shape(&shape, self.width, self.height);
         if spans.is_empty() {
             return None;

@@ -41,6 +41,7 @@ from fd6.inject.export_shapes import (
     forza_shape_id,
     is_forza_ellipse_shape,
     normalize_forza_shape_dict,
+    shape_fits_forza_canvas,
     transform_forza_position,
 )
 from fd6.inject.game_profiles import GameProfile, default_profile
@@ -909,6 +910,24 @@ class FH6Injector(Injector):
                 message=(f"Template has {len(layer_addrs)} layer slots, but JSON has {n} shapes. "
                          f"Load a larger template vinyl group."),
             )
+        if image_size is not None:
+            off_canvas = [
+                index + 1
+                for index, shape_dict in enumerate(shape_dicts)
+                if not shape_fits_forza_canvas(shape_dict, image_size)
+            ]
+            if off_canvas:
+                preview = ", ".join(str(index) for index in off_canvas[:8])
+                more = "" if len(off_canvas) <= 8 else f", +{len(off_canvas) - 8} more"
+                return InjectResult(
+                    success=False,
+                    shapes_written=0,
+                    message=(
+                        "This JSON contains shapes that extend beyond the Forza canvas and will "
+                        f"render incorrectly in-game. Off-canvas shapes: {preview}{more}. "
+                        "Regenerate the image with the current FD6 build before injecting."
+                    ),
+                )
         shape_types = [str(shape_dict.get("type", "rotated_ellipse")) for shape_dict in shape_dicts]
         primitive_bundles = _resolve_primitive_bundles_for_inject(
             self._proc,

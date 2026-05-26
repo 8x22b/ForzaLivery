@@ -183,37 +183,27 @@ impl ShapeRecord {
     }
 
     pub fn bbox(&self, width: usize, height: usize) -> Bbox {
+        let (x0, y0, x1, y1) = self.raw_bounds();
+        clip_bbox(x0, y0, x1, y1, width, height)
+    }
+
+    pub fn fits_canvas(&self, width: usize, height: usize) -> bool {
+        let (x0, y0, x1, y1) = self.raw_bounds();
+        x0 >= 0.0 && y0 >= 0.0 && x1 <= width as f64 && y1 <= height as f64
+    }
+
+    fn raw_bounds(&self) -> (f64, f64, f64, f64) {
         match self {
-            Self::Circle { x, y, r } => {
-                clip_bbox(x - r, y - r, x + r + 1.0, y + r + 1.0, width, height)
-            }
-            Self::Ellipse { x, y, rx, ry } => {
-                clip_bbox(x - rx, y - ry, x + rx + 1.0, y + ry + 1.0, width, height)
-            }
+            Self::Circle { x, y, r } => (x - r, y - r, x + r + 1.0, y + r + 1.0),
+            Self::Ellipse { x, y, rx, ry } => (x - rx, y - ry, x + rx + 1.0, y + ry + 1.0),
             Self::RotatedEllipse { x, y, rx, ry, .. } => {
                 let radius = rx.max(*ry);
-                clip_bbox(
-                    x - radius,
-                    y - radius,
-                    x + radius + 1.0,
-                    y + radius + 1.0,
-                    width,
-                    height,
-                )
+                (x - radius, y - radius, x + radius + 1.0, y + radius + 1.0)
             }
-            Self::Rectangle { x, y, hw, hh } => {
-                clip_bbox(x - hw, y - hh, x + hw + 1.0, y + hh + 1.0, width, height)
-            }
+            Self::Rectangle { x, y, hw, hh } => (x - hw, y - hh, x + hw + 1.0, y + hh + 1.0),
             Self::RotatedRectangle { x, y, hw, hh, .. } => {
                 let radius = (hw * hw + hh * hh).sqrt();
-                clip_bbox(
-                    x - radius,
-                    y - radius,
-                    x + radius + 1.0,
-                    y + radius + 1.0,
-                    width,
-                    height,
-                )
+                (x - radius, y - radius, x + radius + 1.0, y + radius + 1.0)
             }
             Self::Triangle {
                 x1,
@@ -222,13 +212,11 @@ impl ShapeRecord {
                 y2,
                 x3,
                 y3,
-            } => clip_bbox(
+            } => (
                 x1.min(*x2).min(*x3),
                 y1.min(*y2).min(*y3),
                 x1.max(*x2).max(*x3) + 1.0,
                 y1.max(*y2).max(*y3) + 1.0,
-                width,
-                height,
             ),
             Self::Line {
                 x,
@@ -238,14 +226,7 @@ impl ShapeRecord {
                 ..
             } => {
                 let radius = (half_len * half_len + half_thickness * half_thickness).sqrt();
-                clip_bbox(
-                    x - radius,
-                    y - radius,
-                    x + radius + 1.0,
-                    y + radius + 1.0,
-                    width,
-                    height,
-                )
+                (x - radius, y - radius, x + radius + 1.0, y + radius + 1.0)
             }
             Self::GradientSquare {
                 x,
@@ -263,14 +244,7 @@ impl ShapeRecord {
             } => {
                 let _ = angle;
                 let radius = (*hw * *hw + *hh * *hh).sqrt();
-                clip_bbox(
-                    x - radius,
-                    y - radius,
-                    x + radius + 1.0,
-                    y + radius + 1.0,
-                    width,
-                    height,
-                )
+                (x - radius, y - radius, x + radius + 1.0, y + radius + 1.0)
             }
         }
     }
@@ -677,5 +651,52 @@ fn clip_bbox(x0: f64, y0: f64, x1: f64, y1: f64, width: usize, height: usize) ->
         y0: cy0,
         x1: cx1,
         y1: cy1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ShapeRecord, ShapeKind};
+    use rand::SeedableRng;
+    use rand::rngs::SmallRng;
+
+    #[test]
+    fn fits_canvas_rejects_circle_that_spills_past_edge() {
+        let shape = ShapeRecord::Circle {
+            x: 3.0,
+            y: 10.0,
+            r: 6.0,
+        };
+
+        assert!(!shape.fits_canvas(32, 32));
+    }
+
+    #[test]
+    fn fits_canvas_accepts_triangle_inside_bounds() {
+        let shape = ShapeRecord::Triangle {
+            x1: 5.0,
+            y1: 5.0,
+            x2: 5.0,
+            y2: 20.0,
+            x3: 20.0,
+            y3: 10.0,
+        };
+
+        assert!(shape.fits_canvas(32, 32));
+    }
+
+    #[test]
+    fn random_shapes_can_still_be_generated_after_bounds_filtering() {
+        let mut rng = SmallRng::seed_from_u64(7);
+        let shape = ShapeRecord::random_scaled(
+            ShapeKind::RotatedRectangle,
+            &mut rng,
+            128,
+            128,
+            (64.0, 64.0),
+            1.0,
+        );
+
+        assert!(shape.bbox(128, 128).x1 > 0);
     }
 }
