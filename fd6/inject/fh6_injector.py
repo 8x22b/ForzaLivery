@@ -38,10 +38,10 @@ from pathlib import Path
 
 from fd6.inject import Injector, VinylGroupHandle, InjectResult
 from fd6.inject.export_shapes import (
+    fit_shape_into_forza_canvas,
     forza_shape_id,
     is_forza_ellipse_shape,
     normalize_forza_shape_dict,
-    shape_fits_forza_canvas,
     transform_forza_position,
 )
 from fd6.inject.game_profiles import GameProfile, default_profile
@@ -903,6 +903,7 @@ class FH6Injector(Injector):
                     shapes_written=0,
                     message=f"Shape #{index + 1} cannot be injected into Forza: {exc}",
                 )
+        adjusted_indices: list[int] = []
         n = len(shape_dicts)
         if n > len(layer_addrs):
             return InjectResult(
@@ -911,23 +912,13 @@ class FH6Injector(Injector):
                          f"Load a larger template vinyl group."),
             )
         if image_size is not None:
-            off_canvas = [
-                index + 1
-                for index, shape_dict in enumerate(shape_dicts)
-                if not shape_fits_forza_canvas(shape_dict, image_size)
-            ]
-            if off_canvas:
-                preview = ", ".join(str(index) for index in off_canvas[:8])
-                more = "" if len(off_canvas) <= 8 else f", +{len(off_canvas) - 8} more"
-                return InjectResult(
-                    success=False,
-                    shapes_written=0,
-                    message=(
-                        "This JSON contains shapes that extend beyond the Forza canvas and will "
-                        f"render incorrectly in-game. Off-canvas shapes: {preview}{more}. "
-                        "Regenerate the image with the current FD6 build before injecting."
-                    ),
-                )
+            sanitized_shape_dicts: list[dict] = []
+            for index, shape_dict in enumerate(shape_dicts):
+                sanitized, changed = fit_shape_into_forza_canvas(shape_dict, image_size)
+                sanitized_shape_dicts.append(sanitized)
+                if changed:
+                    adjusted_indices.append(index + 1)
+            shape_dicts = sanitized_shape_dicts
         shape_types = [str(shape_dict.get("type", "rotated_ellipse")) for shape_dict in shape_dicts]
         primitive_bundles = _resolve_primitive_bundles_for_inject(
             self._proc,
@@ -1017,6 +1008,14 @@ class FH6Injector(Injector):
                 progress_cb(written, n)
 
         msg = (f"Wrote {written}/{n} shapes ({bytes_total} bytes) via LiveryGroup layer table.")
+        if adjusted_indices:
+            preview = ", ".join(str(index) for index in adjusted_indices[:8])
+            more = "" if len(adjusted_indices) <= 8 else f", +{len(adjusted_indices) - 8} more"
+            msg += (
+                " Auto-fitted "
+                f"{len(adjusted_indices)} shape(s) to the Forza canvas "
+                f"(adjusted shapes: {preview}{more})."
+            )
         if skipped:
             msg += f" Skipped {skipped} unsafe layer(s) (failed revalidation)."
         return InjectResult(

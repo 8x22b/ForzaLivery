@@ -49,3 +49,19 @@ def test_render_forza_preview_matches_normalized_triangle_render() -> None:
     actual = render_forza_preview([raw_triangle], 40, 40, background=(255, 255, 255))
 
     np.testing.assert_array_equal(actual, expected)
+
+
+def test_render_forza_preview_autofits_off_canvas_shapes() -> None:
+    off_canvas_circle = {
+        "type": "circle",
+        "x": 2.0,
+        "y": 20.0,
+        "r": 6.0,
+        "color": [50, 60, 70, 255],
+    }
+
+    actual = render_forza_preview([off_canvas_circle], 40, 40, background=(255, 255, 255))
+
+    non_background = np.argwhere(np.any(actual[:, :, :3] != 255, axis=2))
+    assert non_background.size > 0
+    assert non_background[:, 1].min() >= 0

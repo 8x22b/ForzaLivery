@@ -8,6 +8,7 @@ import pytest
 from fd6.inject import VinylGroupHandle
 from fd6.inject.export_shapes import (
     FORZA_SUPPORTED_SHAPE_TYPES,
+    fit_shape_into_forza_canvas,
     forza_shape_id,
     is_forza_ellipse_shape,
     normalize_forza_shape_dict,
@@ -149,6 +150,39 @@ def test_shape_fits_forza_canvas_accepts_centered_triangle() -> None:
         {"type": "triangle", "x": 40.0, "y": 40.0, "hw": 10.0, "hh": 8.0, "angle": 0.0},
         image_size=(100, 100),
     ) is True
+
+
+def test_fit_shape_into_forza_canvas_shifts_spilling_rotated_ellipse() -> None:
+    fitted, changed = fit_shape_into_forza_canvas(
+        {"type": "rotated_ellipse", "x": 5.0, "y": 25.0, "rx": 8.0, "ry": 8.0, "color": [1, 2, 3, 255]},
+        image_size=(100, 100),
+    )
+
+    assert changed is True
+    assert shape_fits_forza_canvas(fitted, (100, 100)) is True
+    assert fitted["x"] > 5.0
+    assert fitted["rx"] == pytest.approx(8.0)
+    assert fitted["ry"] == pytest.approx(8.0)
+
+
+def test_fit_shape_into_forza_canvas_shrinks_oversized_rectangle() -> None:
+    fitted, changed = fit_shape_into_forza_canvas(
+        {
+            "type": "rotated_rectangle",
+            "x": 50.0,
+            "y": 50.0,
+            "hw": 120.0,
+            "hh": 80.0,
+            "angle": 30.0,
+            "color": [1, 2, 3, 255],
+        },
+        image_size=(100, 100),
+    )
+
+    assert changed is True
+    assert shape_fits_forza_canvas(fitted, (100, 100)) is True
+    assert fitted["hw"] < 120.0
+    assert fitted["hh"] < 80.0
 
 
 def test_shape_scale_respects_coord_scale() -> None:
@@ -453,7 +487,7 @@ def test_inject_rejects_gradient_square_without_reference_bundle(monkeypatch) ->
     assert "498 squares + 1 triangle + 1 circle" in result.message
 
 
-def test_inject_rejects_off_canvas_shapes_with_regeneration_hint(monkeypatch) -> None:
+def test_inject_autofits_off_canvas_shapes(monkeypatch) -> None:
     profile = SimpleNamespace(
         scale_divisor_ellipse=63.0,
         scale_divisor_other=127.0,
@@ -483,9 +517,11 @@ def test_inject_rejects_off_canvas_shapes_with_regeneration_hint(monkeypatch) ->
         coord_scale=1.0,
     )
 
-    assert result.success is False
-    assert "extend beyond the Forza canvas" in result.message
-    assert "Regenerate the image with the current FD6 build" in result.message
+    assert result.success is True
+    assert "Auto-fitted 1 shape(s) to the Forza canvas" in result.message
+    writes = {addr - 0x3310_0000: data for addr, data in proc.writes}
+    fitted_pos = struct.unpack("<2f", writes[LAYER_POS_OFF])
+    assert fitted_pos[0] > -46.0
 
 
 def test_inject_writes_shapes_in_layer_order(monkeypatch) -> None:

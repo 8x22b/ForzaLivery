@@ -17,6 +17,7 @@ FORZA_SUPPORTED_SHAPE_TYPES = frozenset(
 )
 
 FORZA_ELLIPSE_TYPES = frozenset({"circle", "ellipse", "rotated_ellipse"})
+FORZA_CANVAS_EPSILON = 1e-6
 FORZA_SHAPE_IDS = {
     "circle": 102,
     "ellipse": 102,
@@ -89,7 +90,44 @@ def shape_fits_forza_canvas(
         return True
     width, height = image_size
     x0, y0, x1, y1 = _shape_raw_bounds(shape_dict)
-    return x0 >= 0.0 and y0 >= 0.0 and x1 <= float(width) and y1 <= float(height)
+    return (
+        x0 >= -FORZA_CANVAS_EPSILON
+        and y0 >= -FORZA_CANVAS_EPSILON
+        and x1 <= float(width) + FORZA_CANVAS_EPSILON
+        and y1 <= float(height) + FORZA_CANVAS_EPSILON
+    )
+
+
+def fit_shape_into_forza_canvas(
+    shape_dict: Mapping[str, object],
+    image_size: tuple[int, int] | None,
+) -> tuple[dict[str, object], bool]:
+    """Return a shape dict adjusted to stay inside the Forza canvas.
+
+    The Forza injector cannot rely on preview-time clipping. When a shape
+    extends beyond the game canvas, the in-game result diverges from FD6's
+    preview. To keep injection usable for older JSON files and borderline
+    candidates, we conservatively shrink oversized shapes and clamp their
+    center position fully inside the canvas.
+    """
+
+    normalized = dict(shape_dict)
+    if image_size is None:
+        return normalized, False
+
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid Forza canvas size: {image_size!r}")
+
+    changed = False
+    for _attempt in range(4):
+        if shape_fits_forza_canvas(normalized, image_size):
+            break
+        normalized, shrunk = _shrink_shape_to_canvas(normalized, width, height)
+        changed = changed or shrunk
+        normalized, shifted = _shift_shape_inside_canvas(normalized, width, height)
+        changed = changed or shifted
+    return normalized, changed
 
 
 def _normalize_triangle_primitive(shape_dict: Mapping[str, object]) -> dict[str, object]:
@@ -133,6 +171,73 @@ def _normalize_triangle_primitive(shape_dict: Mapping[str, object]) -> dict[str,
         "angle": angle,
         "color": color,
     }
+
+
+def _shrink_shape_to_canvas(
+    shape_dict: dict[str, object],
+    width: int,
+    height: int,
+) -> tuple[dict[str, object], bool]:
+    x0, y0, x1, y1 = _shape_raw_bounds(shape_dict)
+    span_x = max(0.0, (x1 - x0) - 1.0)
+    span_y = max(0.0, (y1 - y0) - 1.0)
+    available_x = max(0.0, float(width) - 1.0)
+    available_y = max(0.0, float(height) - 1.0)
+    scale_x = 1.0 if span_x == 0.0 else available_x / span_x
+    scale_y = 1.0 if span_y == 0.0 else available_y / span_y
+    scale = min(1.0, scale_x, scale_y)
+    if scale >= 1.0:
+        return shape_dict, False
+
+    resized = dict(shape_dict)
+    type_name = str(resized.get("type", "rotated_ellipse"))
+    if type_name == "circle":
+        resized["r"] = max(0.5, float(resized.get("r", 0.0)) * scale)
+        return resized, True
+    if type_name in {"ellipse", "rotated_ellipse"}:
+        resized["rx"] = max(0.5, float(resized.get("rx", resized.get("r", 0.0))) * scale)
+        resized["ry"] = max(0.5, float(resized.get("ry", resized.get("r", 0.0))) * scale)
+        resized.pop("r", None)
+        return resized, True
+    if type_name in {"rectangle", "rotated_rectangle", "triangle", "gradient_square", "gradient_triangle"}:
+        resized["hw"] = max(0.5, float(resized.get("hw", 0.0)) * scale)
+        resized["hh"] = max(0.5, float(resized.get("hh", resized.get("hw", 0.0))) * scale)
+        return resized, True
+    raise ValueError(f"Unsupported shape type for Forza shrink: {type_name!r}")
+
+
+def _shift_shape_inside_canvas(
+    shape_dict: dict[str, object],
+    width: int,
+    height: int,
+) -> tuple[dict[str, object], bool]:
+    x0, y0, x1, y1 = _shape_raw_bounds(shape_dict)
+    center_x = float(shape_dict.get("x", 0.0))
+    center_y = float(shape_dict.get("y", 0.0))
+    left_margin = max(0.0, center_x - x0)
+    right_margin = max(0.0, x1 - center_x)
+    top_margin = max(0.0, center_y - y0)
+    bottom_margin = max(0.0, y1 - center_y)
+
+    min_x = left_margin
+    max_x = float(width) - right_margin
+    min_y = top_margin
+    max_y = float(height) - bottom_margin
+    if max_x < min_x:
+        target_x = (min_x + max_x) * 0.5
+    else:
+        target_x = min(max(center_x, min_x), max_x)
+    if max_y < min_y:
+        target_y = (min_y + max_y) * 0.5
+    else:
+        target_y = min(max(center_y, min_y), max_y)
+    if target_x == center_x and target_y == center_y:
+        return shape_dict, False
+
+    shifted = dict(shape_dict)
+    shifted["x"] = target_x
+    shifted["y"] = target_y
+    return shifted, True
 
 
 def _shape_raw_bounds(shape_dict: Mapping[str, object]) -> tuple[float, float, float, float]:

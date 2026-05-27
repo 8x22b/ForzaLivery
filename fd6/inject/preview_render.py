@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from fd6.inject.export_shapes import normalize_forza_shape_dict
+from fd6.inject.export_shapes import fit_shape_into_forza_canvas, normalize_forza_shape_dict
 from fd6.shapegen.render import render_shapes
 from fd6.shapegen.shapes import Shape, shape_from_json
 
@@ -16,7 +16,12 @@ def render_forza_preview(
     transparent_bg: bool = False,
 ):
     normalized_shapes = [
-        shape_from_json(normalize_forza_shape_dict(_shape_to_dict(shape)))
+        shape_from_json(
+            fit_shape_into_forza_canvas(
+                normalize_forza_shape_dict(_shape_to_dict(shape)),
+                (width, height),
+            )[0]
+        )
         for shape in shapes
     ]
     return render_shapes(
